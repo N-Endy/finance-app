@@ -209,18 +209,38 @@ public sealed class FinanceOsService(
     public async Task<IReadOnlyList<AccountDto>> AccountsAsync(CancellationToken ct)
     {
         var owner = await RequireOwner(ct);
-        var accounts = await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).OrderBy(a => a.Name).ToListAsync(ct);
-        var result = new List<AccountDto>();
+        var accounts = await db.Accounts.AsNoTracking().Where(a => a.OwnerId == owner.Id && a.IsActive).OrderBy(a => a.Name).ToListAsync(ct);
+        if (accounts.Count == 0) return [];
+
+        var metricsByAccount = await LoadAccountMetricsBatchAsync(accounts, ct);
+        var accountIds = accounts.Select(a => a.Id).ToList();
+        var today = MoneyMapping.Today();
+        var (monthStart, monthEnd) = MoneyMapping.MonthBounds(today);
+
+        var spentByAccount = await db.Transactions.AsNoTracking()
+            .Where(t => accountIds.Contains(t.AccountId) && !t.IsVoided && t.Date >= monthStart && t.Date <= monthEnd && t.Type == TransactionType.Expense)
+            .GroupBy(t => t.AccountId)
+            .Select(g => new { AccountId = g.Key, Total = g.Sum(t => t.AmountMinor) })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Total, ct);
+
+        var dueByAccount = await db.Subscriptions.AsNoTracking()
+            .Where(s => accountIds.Contains(s.PaymentAccountId) && s.IsActive && s.NextBillingDate <= today.AddDays(7) && s.AmountMinor > 0)
+            .GroupBy(s => s.PaymentAccountId)
+            .Select(g => new { AccountId = g.Key, Total = g.Sum(s => s.AmountMinor) })
+            .ToDictionaryAsync(x => x.AccountId, x => x.Total, ct);
+
+        var result = new List<AccountDto>(accounts.Count);
         foreach (var account in accounts)
         {
-            var effective = await GetEffectiveAccountBalanceAsync(account, ct);
-            var recon = await ReconcileAsync(account, ct);
-            var (health, sentence) = await HealthAsync(owner, account, recon, effective, ct);
+            var metrics = metricsByAccount[account.Id];
+            var spent = spentByAccount.GetValueOrDefault(account.Id);
+            var due = dueByAccount.GetValueOrDefault(account.Id);
+            var (health, sentence) = EvaluateHealth(owner, account, metrics.Reconciliation, metrics.EffectiveBalance, spent, due);
             result.Add(new AccountDto(
                 account.Id, account.Slug, account.Name, account.Institution, account.Role.ToString(),
                 account.Job, account.DoNotPutHere, MoneyMapping.HealthName(health), sentence,
-                effective,
-                recon.Status.ToString()));
+                metrics.EffectiveBalance,
+                metrics.Reconciliation.Status.ToString()));
         }
 
         return result;
@@ -415,10 +435,11 @@ public sealed class FinanceOsService(
                          a.Role == AccountRole.Clearing))
             .ToListAsync(ct);
 
+        var metricsByAccount = await LoadAccountMetricsBatchAsync(cashAccounts, ct);
         var totalLiquidMinor = 0L;
         foreach (var acc in cashAccounts)
         {
-            var effective = await GetEffectiveAccountBalanceAsync(acc, ct);
+            var effective = metricsByAccount[acc.Id].EffectiveBalance;
             if (effective.Minor is { } m && acc.Currency == owner.BaseCurrency)
             {
                 totalLiquidMinor += m;
@@ -1167,15 +1188,11 @@ public sealed class FinanceOsService(
 
         var accounts = await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).OrderBy(a => a.Name).ToListAsync(ct);
         var incomeSources = await db.IncomeSources.Where(i => i.OwnerId == owner.Id).OrderBy(i => i.Name).ToListAsync(ct);
-        var plans = await db.AllocationPlans.Include(p => p.Lines).ThenInclude(l => l.Envelope)
-            .Where(p => p.OwnerId == owner.Id && p.IsActive)
+        var allPlans = await db.AllocationPlans.AsNoTracking().Include(p => p.Lines).ThenInclude(l => l.Envelope)
+            .Where(p => p.OwnerId == owner.Id)
             .ToListAsync(ct);
-        if (plans.Count == 0)
-        {
-            plans = await db.AllocationPlans.Include(p => p.Lines).ThenInclude(l => l.Envelope)
-                .Where(p => p.OwnerId == owner.Id)
-                .ToListAsync(ct);
-        }
+        var activePlans = allPlans.Where(p => p.IsActive).ToList();
+        var plans = activePlans.Count > 0 ? activePlans : allPlans;
         var envelopes = await db.Envelopes.Where(e => e.OwnerId == owner.Id && e.IsActive).OrderBy(e => e.Name).ToListAsync(ct);
         var goals = await db.Goals.Where(g => g.OwnerId == owner.Id && g.IsActive).OrderBy(g => g.Name).ToListAsync(ct);
 
@@ -1206,9 +1223,10 @@ public sealed class FinanceOsService(
         }
 
         // 2. Financial Accounts
+        var accountMetrics = await LoadAccountMetricsBatchAsync(accounts, ct);
         foreach (var account in accounts)
         {
-            var effective = await GetEffectiveAccountBalanceAsync(account, ct);
+            var effective = accountMetrics[account.Id].EffectiveBalance;
             var childNodes = new List<string>();
 
             var linkedEnvelopes = envelopes.Where(e => e.DefaultFundingAccountId == account.Id).ToList();
@@ -1305,20 +1323,13 @@ public sealed class FinanceOsService(
         var owner = await RequireOwner(ct);
         var today = MoneyMapping.Today();
         var (start, end) = MoneyMapping.MonthBounds(today);
-        var plans = await db.AllocationPlans
+        var allPlans = await db.AllocationPlans.AsNoTracking()
             .Include(p => p.Lines).ThenInclude(l => l.Envelope)
             .Include(p => p.IncomeSource)
-            .Where(p => p.OwnerId == owner.Id && p.IsActive)
+            .Where(p => p.OwnerId == owner.Id)
             .ToListAsync(ct);
-        if (plans.Count == 0)
-        {
-            plans = await db.AllocationPlans
-                .Include(p => p.Lines).ThenInclude(l => l.Envelope)
-                .Include(p => p.IncomeSource)
-                .Where(p => p.OwnerId == owner.Id)
-                .Take(1)
-                .ToListAsync(ct);
-        }
+        var activePlans = allPlans.Where(p => p.IsActive).ToList();
+        var plans = activePlans.Count > 0 ? activePlans : allPlans.Take(1).ToList();
 
         var txs = await db.Transactions.Include(t => t.Category).Include(t => t.Envelope)
             .Where(t => t.OwnerId == owner.Id && !t.IsVoided && t.Date >= start && t.Date <= end && !t.IsTransfer && !t.IsBusiness)
@@ -2329,9 +2340,13 @@ public sealed class FinanceOsService(
     {
         var owner = await RequireOwner(ct);
         var alerts = new List<AlertDto>();
-        foreach (var account in await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct))
+        var accounts = await db.Accounts.AsNoTracking().Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct);
+        var metricsByAccount = await LoadAccountMetricsBatchAsync(accounts, ct);
+        var accountById = accounts.ToDictionary(a => a.Id);
+
+        foreach (var account in accounts)
         {
-            var recon = await ReconcileAsync(account, ct);
+            var recon = metricsByAccount[account.Id].Reconciliation;
             if (recon.Status == ReconciliationStatus.Unreconciled)
             {
                 alerts.Add(new AlertDto("Reconciliation", recon.Sentence));
@@ -2346,22 +2361,21 @@ public sealed class FinanceOsService(
 
         var today = MoneyMapping.Today();
         var (start, _) = MoneyMapping.MonthBounds(today);
-        var emergencyGoal = await db.Goals.FirstOrDefaultAsync(g => g.OwnerId == owner.Id && (g.Kind == GoalKind.Emergency || g.Slug.Contains("emergency")), ct);
+        var emergencyGoal = await db.Goals.AsNoTracking().FirstOrDefaultAsync(g => g.OwnerId == owner.Id && (g.Kind == GoalKind.Emergency || g.Slug.Contains("emergency")), ct);
         if (emergencyGoal != null && emergencyGoal.MonthlyContributionMinor is long targetContribution && targetContribution > 0)
         {
-            var emergencyMoved = await db.Transactions.AnyAsync(t => t.OwnerId == owner.Id && !t.IsVoided && t.Date >= start && (t.Description.Contains("Emergency") || (t.Envelope != null && t.Envelope.Class == EnvelopeClass.Emergency)), ct);
+            var emergencyMoved = await db.Transactions.AsNoTracking().AnyAsync(t => t.OwnerId == owner.Id && !t.IsVoided && t.Date >= start && (t.Description.Contains("Emergency") || (t.Envelope != null && t.Envelope.Class == EnvelopeClass.Emergency)), ct);
             if (today.Day >= 28 && !emergencyMoved)
             {
                 alerts.Add(new AlertDto("MissedSavings", $"The planned {MoneyDto.Of(targetContribution, owner.BaseCurrency, Provenance.Plan).Formatted} emergency contribution has not been recorded this month."));
             }
         }
 
-        var due = await db.Subscriptions.Where(s => s.OwnerId == owner.Id && s.IsActive && s.NextBillingDate <= today.AddDays(7)).ToListAsync(ct);
+        var due = await db.Subscriptions.AsNoTracking().Where(s => s.OwnerId == owner.Id && s.IsActive && s.NextBillingDate <= today.AddDays(7)).ToListAsync(ct);
         foreach (var sub in due)
         {
-            var subAcc = await db.Accounts.FirstOrDefaultAsync(a => a.Id == sub.PaymentAccountId, ct);
-            if (subAcc is null) continue;
-            var subAccSnap = await LatestSnapshotAsync(subAcc.Id, ct);
+            if (!accountById.TryGetValue(sub.PaymentAccountId, out var subAcc)) continue;
+            var subAccSnap = metricsByAccount[subAcc.Id].LatestSnapshot;
             if (subAccSnap is null)
             {
                 alerts.Add(new AlertDto("SubscriptionFunding", $"{MoneyDto.Of(sub.AmountMinor, sub.Currency, Provenance.Plan).Formatted} for {sub.Name} is scheduled in the next 7 days from {subAcc.Name}. Balance is unconfirmed."));
@@ -2564,9 +2578,11 @@ public sealed class FinanceOsService(
                 break;
             case "reconciliation":
                 var recLines = new List<ExplainLineDto>();
-                foreach (var account in await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct))
+                var activeRecAccounts = await db.Accounts.AsNoTracking().Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct);
+                var recMetrics = await LoadAccountMetricsBatchAsync(activeRecAccounts, ct);
+                foreach (var account in activeRecAccounts)
                 {
-                    var recon = await ReconcileAsync(account, ct);
+                    var recon = recMetrics[account.Id].Reconciliation;
                     recLines.Add(new ExplainLineDto(account.Name,
                         recon.DifferenceMinor is null ? MoneyDto.Unknown(recon.Sentence) : MoneyDto.Of(recon.DifferenceMinor.Value, Currency.Ngn, Provenance.Confirmed),
                         recon.Sentence));
@@ -3472,10 +3488,11 @@ public sealed class FinanceOsService(
         // 1. Current liquid cash
         var accounts = await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct);
         var liquidAccounts = accounts.Where(a => a.Role != AccountRole.InvestmentBroker).ToList();
+        var liquidMetrics = await LoadAccountMetricsBatchAsync(liquidAccounts, ct);
         var liquidCashMinor = 0L;
         foreach (var acc in liquidAccounts)
         {
-            var bal = await GetEffectiveAccountBalanceAsync(acc, ct);
+            var bal = liquidMetrics[acc.Id].EffectiveBalance;
             if (bal.Minor.HasValue && bal.Minor.Value > 0)
             {
                 liquidCashMinor += bal.Minor.Value;
@@ -3833,9 +3850,10 @@ public sealed class FinanceOsService(
             int sort = 1;
 
             // 1. Reconciliation action for any account that needs reconciliation
+            var actionMetrics = await LoadAccountMetricsBatchAsync(accounts, ct);
             foreach (var acc in accounts)
             {
-                var recon = await ReconcileAsync(acc, ct);
+                var recon = actionMetrics[acc.Id].Reconciliation;
                 if (recon.Status != ReconciliationStatus.Reconciled)
                 {
                     generated.Add(A(owner.Id, today, sort++, $"Reconcile {acc.Name}", recon.Sentence));
@@ -3905,14 +3923,12 @@ public sealed class FinanceOsService(
         await Task.CompletedTask;
     }
 
-    public async Task<MoneyDto> GetEffectiveAccountBalanceAsync(FinancialAccount account, CancellationToken ct)
-    {
-        var latestSnapshot = await db.BalanceSnapshots
-            .Where(s => s.AccountId == account.Id && s.Source != "opening")
-            .OrderByDescending(s => s.AsOf)
-            .ThenByDescending(s => s.RecordedAtUtc)
-            .FirstOrDefaultAsync(ct);
+    private sealed record SnapshotRow(Guid AccountId, long AmountMinor, DateOnly AsOf, DateTime RecordedAtUtc, Provenance Provenance, string Source);
+    private sealed record TxMovementRow(Guid AccountId, Guid? CounterpartyAccountId, TransactionType Type, long AmountMinor, long FeeMinor, bool IsTransfer, DateOnly Date, DateTime CreatedAtUtc);
+    private sealed record AccountLedgerMetrics(MoneyDto EffectiveBalance, ReconciliationResult Reconciliation, SnapshotRow? LatestSnapshot);
 
+    private static MoneyDto ComputeEffectiveBalance(FinancialAccount account, SnapshotRow? latestSnapshot, IReadOnlyList<TxMovementRow> accountTxs)
+    {
         if (latestSnapshot is null)
         {
             return MoneyDto.Unknown($"Enter the current {account.Name} balance.", account.Currency);
@@ -3922,15 +3938,16 @@ public sealed class FinanceOsService(
         var provenance = latestSnapshot.Provenance;
         var asOf = latestSnapshot.AsOf;
 
-        var txQuery = db.Transactions
-            .Where(t => !t.IsVoided && (t.AccountId == account.Id || t.CounterpartyAccountId == account.Id))
-            .Where(t => t.Date > latestSnapshot.AsOf ||
-                (t.Date == latestSnapshot.AsOf && t.CreatedAtUtc > latestSnapshot.RecordedAtUtc));
-
-        var txs = await txQuery.ToListAsync(ct);
         long netMovementMinor = 0;
-        foreach (var tx in txs)
+        int adjustedCount = 0;
+        foreach (var tx in accountTxs)
         {
+            if (!(tx.Date > latestSnapshot.AsOf || (tx.Date == latestSnapshot.AsOf && tx.CreatedAtUtc > latestSnapshot.RecordedAtUtc)))
+            {
+                continue;
+            }
+
+            adjustedCount++;
             var directedAtThis = tx.AccountId == account.Id;
             if (directedAtThis)
             {
@@ -3951,30 +3968,17 @@ public sealed class FinanceOsService(
         }
 
         var effectiveMinor = baselineMinor + netMovementMinor;
-        string? note = null;
-        if (txs.Count > 0 && latestSnapshot != null)
-        {
-            note = $"Adjusted by {txs.Count} transaction(s) since {latestSnapshot.AsOf:yyyy-MM-dd} snapshot.";
-        }
+        string? note = adjustedCount > 0
+            ? $"Adjusted by {adjustedCount} transaction(s) since {latestSnapshot.AsOf:yyyy-MM-dd} snapshot."
+            : null;
 
         return MoneyDto.Of(effectiveMinor, account.Currency, provenance, asOf > MoneyMapping.Today() ? asOf : MoneyMapping.Today(), note);
     }
 
-    private async Task<BalanceSnapshot?> LatestSnapshotAsync(Guid accountId, CancellationToken ct) =>
-        await db.BalanceSnapshots
-            .Where(s => s.AccountId == accountId && s.Source != "opening")
-            .OrderByDescending(s => s.AsOf)
-            .ThenByDescending(s => s.RecordedAtUtc)
-            .FirstOrDefaultAsync(ct);
-
-    private async Task<ReconciliationResult> ReconcileAsync(FinancialAccount account, CancellationToken ct)
+    private static ReconciliationResult ComputeReconciliation(FinancialAccount account, SnapshotRow? opening, SnapshotRow? actual, IReadOnlyList<TxMovementRow> accountTxs)
     {
-        var opening = await db.BalanceSnapshots.Where(s => s.AccountId == account.Id && s.Source == "opening")
-            .OrderByDescending(s => s.AsOf).FirstOrDefaultAsync(ct);
-        var txs = await db.Transactions.Where(t => !t.IsVoided && (t.AccountId == account.Id || t.CounterpartyAccountId == account.Id))
-            .ToListAsync(ct);
         long inflows = 0, outflows = 0, fees = 0, adjustments = 0;
-        foreach (var tx in txs)
+        foreach (var tx in accountTxs)
         {
             var directedAtThis = tx.AccountId == account.Id;
             if (tx.Type == TransactionType.Adjustment && directedAtThis) { adjustments += tx.AmountMinor; continue; }
@@ -3992,13 +3996,115 @@ public sealed class FinanceOsService(
             }
         }
 
-        var actual = await LatestSnapshotAsync(account.Id, ct);
         return ReconciliationCalculator.Calculate(account.Id, account.Name, opening?.AmountMinor, inflows, outflows, fees, adjustments,
             actual?.AmountMinor, actual?.AsOf, actual?.Provenance);
     }
 
-    private async Task<(AccountHealth Health, string Sentence)> HealthAsync(
-        Owner owner, FinancialAccount account, ReconciliationResult recon, MoneyDto effective, CancellationToken ct)
+    private async Task<Dictionary<Guid, AccountLedgerMetrics>> LoadAccountMetricsBatchAsync(IReadOnlyList<FinancialAccount> accounts, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, AccountLedgerMetrics>(accounts.Count);
+        if (accounts.Count == 0) return result;
+
+        var accountIds = accounts.Select(a => a.Id).ToList();
+
+        var snapshots = await db.BalanceSnapshots.AsNoTracking()
+            .Where(s => accountIds.Contains(s.AccountId))
+            .Select(s => new SnapshotRow(s.AccountId, s.AmountMinor, s.AsOf, s.RecordedAtUtc, s.Provenance, s.Source))
+            .ToListAsync(ct);
+
+        var txs = await db.Transactions.AsNoTracking()
+            .Where(t => !t.IsVoided && (accountIds.Contains(t.AccountId) || (t.CounterpartyAccountId.HasValue && accountIds.Contains(t.CounterpartyAccountId.Value))))
+            .Select(t => new TxMovementRow(t.AccountId, t.CounterpartyAccountId, t.Type, t.AmountMinor, t.FeeMinor, t.IsTransfer, t.Date, t.CreatedAtUtc))
+            .ToListAsync(ct);
+
+        var openingByAccount = new Dictionary<Guid, SnapshotRow>();
+        var latestByAccount = new Dictionary<Guid, SnapshotRow>();
+        foreach (var s in snapshots)
+        {
+            if (s.Source == "opening")
+            {
+                if (!openingByAccount.TryGetValue(s.AccountId, out var existing) || s.AsOf > existing.AsOf)
+                {
+                    openingByAccount[s.AccountId] = s;
+                }
+            }
+            else
+            {
+                if (!latestByAccount.TryGetValue(s.AccountId, out var existing) ||
+                    s.AsOf > existing.AsOf ||
+                    (s.AsOf == existing.AsOf && s.RecordedAtUtc > existing.RecordedAtUtc))
+                {
+                    latestByAccount[s.AccountId] = s;
+                }
+            }
+        }
+
+        var txsByAccount = new Dictionary<Guid, List<TxMovementRow>>(accounts.Count);
+        foreach (var id in accountIds) txsByAccount[id] = [];
+        foreach (var tx in txs)
+        {
+            if (txsByAccount.TryGetValue(tx.AccountId, out var primaryList))
+            {
+                primaryList.Add(tx);
+            }
+            if (tx.CounterpartyAccountId is { } cpId && cpId != tx.AccountId && txsByAccount.TryGetValue(cpId, out var cpList))
+            {
+                cpList.Add(tx);
+            }
+        }
+
+        foreach (var account in accounts)
+        {
+            openingByAccount.TryGetValue(account.Id, out var opening);
+            latestByAccount.TryGetValue(account.Id, out var latest);
+            var accTxs = txsByAccount[account.Id];
+            var effective = ComputeEffectiveBalance(account, latest, accTxs);
+            var recon = ComputeReconciliation(account, opening, latest, accTxs);
+            result[account.Id] = new AccountLedgerMetrics(effective, recon, latest);
+        }
+
+        return result;
+    }
+
+    public async Task<MoneyDto> GetEffectiveAccountBalanceAsync(FinancialAccount account, CancellationToken ct)
+    {
+        var latestSnapshot = await db.BalanceSnapshots.AsNoTracking()
+            .Where(s => s.AccountId == account.Id && s.Source != "opening")
+            .OrderByDescending(s => s.AsOf)
+            .ThenByDescending(s => s.RecordedAtUtc)
+            .Select(s => new SnapshotRow(s.AccountId, s.AmountMinor, s.AsOf, s.RecordedAtUtc, s.Provenance, s.Source))
+            .FirstOrDefaultAsync(ct);
+
+        if (latestSnapshot is null)
+        {
+            return MoneyDto.Unknown($"Enter the current {account.Name} balance.", account.Currency);
+        }
+
+        var txs = await db.Transactions.AsNoTracking()
+            .Where(t => !t.IsVoided && (t.AccountId == account.Id || t.CounterpartyAccountId == account.Id))
+            .Where(t => t.Date > latestSnapshot.AsOf ||
+                (t.Date == latestSnapshot.AsOf && t.CreatedAtUtc > latestSnapshot.RecordedAtUtc))
+            .Select(t => new TxMovementRow(t.AccountId, t.CounterpartyAccountId, t.Type, t.AmountMinor, t.FeeMinor, t.IsTransfer, t.Date, t.CreatedAtUtc))
+            .ToListAsync(ct);
+
+        return ComputeEffectiveBalance(account, latestSnapshot, txs);
+    }
+
+    private async Task<BalanceSnapshot?> LatestSnapshotAsync(Guid accountId, CancellationToken ct) =>
+        await db.BalanceSnapshots.AsNoTracking()
+            .Where(s => s.AccountId == accountId && s.Source != "opening")
+            .OrderByDescending(s => s.AsOf)
+            .ThenByDescending(s => s.RecordedAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+    private async Task<ReconciliationResult> ReconcileAsync(FinancialAccount account, CancellationToken ct)
+    {
+        var batch = await LoadAccountMetricsBatchAsync([account], ct);
+        return batch[account.Id].Reconciliation;
+    }
+
+    private static (AccountHealth Health, string Sentence) EvaluateHealth(
+        Owner owner, FinancialAccount account, ReconciliationResult recon, MoneyDto effective, long spentThisMonth, long dueNext7Days)
     {
         if (effective.Minor is null)
         {
@@ -4011,24 +4117,15 @@ public sealed class FinanceOsService(
         }
 
         var allowance = account.MonthlyAllowanceMinor ?? (account.Slug == "opay" ? owner.OpayMonthlyAllowanceMinor : null);
-        if (allowance is long monthlyCap && monthlyCap > 0)
+        if (allowance is long monthlyCap && monthlyCap > 0 && spentThisMonth > monthlyCap)
         {
-            var (start, end) = MoneyMapping.MonthBounds(MoneyMapping.Today());
-            var spent = await db.Transactions.Where(t => t.AccountId == account.Id && !t.IsVoided && t.Date >= start && t.Date <= end && t.Type == TransactionType.Expense)
-                .SumAsync(t => t.AmountMinor, ct);
-            if (spent > monthlyCap)
-            {
-                var pct = (spent - monthlyCap) * 100m / monthlyCap;
-                return (AccountHealth.Watch, $"{account.Name} spending is {pct:0.#}% above the chosen allowance.");
-            }
+            var pct = (spentThisMonth - monthlyCap) * 100m / monthlyCap;
+            return (AccountHealth.Watch, $"{account.Name} spending is {pct:0.#}% above the chosen allowance.");
         }
 
-        var today = MoneyMapping.Today();
-        var due = await db.Subscriptions.Where(s => s.PaymentAccountId == account.Id && s.IsActive && s.NextBillingDate <= today.AddDays(7) && s.AmountMinor > 0)
-            .SumAsync(s => s.AmountMinor, ct);
-        if (due > 0 && effective.Minor < due)
+        if (dueNext7Days > 0 && effective.Minor < dueNext7Days)
         {
-            return (AccountHealth.Watch, $"{account.Name} needs funding for {Money.FromMajor(due / 100m, account.Currency)} due in the next 7 days.");
+            return (AccountHealth.Watch, $"{account.Name} needs funding for {Money.FromMajor(dueNext7Days / 100m, account.Currency)} due in the next 7 days.");
         }
 
         if (account.CreditLimitMinor is long limit && limit > 0)
@@ -4053,10 +4150,11 @@ public sealed class FinanceOsService(
         var cashAccounts = await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IncludeInNetWorth &&
             (a.Role == AccountRole.Clearing || a.Role == AccountRole.StrategicBuffer || a.Role == AccountRole.DailySpending || a.Role == AccountRole.CashOnHand || a.Role == AccountRole.BusinessCard))
             .ToListAsync(ct);
+        var cashMetrics = await LoadAccountMetricsBatchAsync(cashAccounts, ct);
         var items = new List<(string, long, Currency, Provenance, bool, bool, bool)>();
         foreach (var account in cashAccounts)
         {
-            var effective = await GetEffectiveAccountBalanceAsync(account, ct);
+            var effective = cashMetrics[account.Id].EffectiveBalance;
             if (effective.Minor is null)
             {
                 items.Add((account.Name, 0, account.Currency, Provenance.Unknown, true, false, false));
@@ -4148,11 +4246,12 @@ public sealed class FinanceOsService(
                  a.Role == AccountRole.BusinessCard || a.AllowsDailySpending))
             .ToListAsync(ct);
 
+        var liquidMetrics = await LoadAccountMetricsBatchAsync(accounts, ct);
         long confirmed = 0;
         var missing = new List<string>();
         foreach (var account in accounts)
         {
-            var effective = await GetEffectiveAccountBalanceAsync(account, ct);
+            var effective = liquidMetrics[account.Id].EffectiveBalance;
             if (effective.Minor is null)
             {
                 missing.Add(account.Name);
@@ -4335,10 +4434,11 @@ public sealed class FinanceOsService(
     private async Task<List<UnknownFactDto>> UnknownFactsAsync(Owner owner, CancellationToken ct)
     {
         var needed = new List<UnknownFactDto>();
-        var activeAccounts = await db.Accounts.Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct);
+        var activeAccounts = await db.Accounts.AsNoTracking().Where(a => a.OwnerId == owner.Id && a.IsActive).ToListAsync(ct);
+        var unknownMetrics = await LoadAccountMetricsBatchAsync(activeAccounts, ct);
         foreach (var account in activeAccounts)
         {
-            var eff = await GetEffectiveAccountBalanceAsync(account, ct);
+            var eff = unknownMetrics[account.Id].EffectiveBalance;
             if (eff.Minor is null || eff.ProvenanceLabel != "confirmed")
             {
                 needed.Add(new UnknownFactDto($"Enter a confirmed {account.Name} balance.", "/accounts"));

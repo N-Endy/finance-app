@@ -6,7 +6,6 @@ using FinanceOS.Domain;
 using FinanceOS.Domain.Entities;
 using FinanceOS.Infrastructure.Data;
 using FinanceOS.Infrastructure.Feeds;
-using FinanceOS.Infrastructure.Jobs;
 using FinanceOS.Infrastructure.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
@@ -65,7 +64,6 @@ builder.Services.AddScoped<FinanceOsService>();
 builder.Services.AddScoped<DomainExceptionFilter>();
 builder.Services.AddSingleton<IPasswordHasher<Owner>, PasswordHasher<Owner>>();
 builder.Services.AddSingleton<IAccountFeed, ManualAccountFeed>();
-builder.Services.AddHostedService<GuidanceRefreshJob>();
 builder.Services.AddControllers().AddJsonOptions(o =>
 {
     o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
