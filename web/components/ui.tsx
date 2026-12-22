@@ -10,7 +10,7 @@ const nav = [
   { group: "Position", items: [["/", "Home"], ["/today", "Today"], ["/money", "Map"], ["/transactions", "Transactions"]] as const },
   { group: "Plan", items: [["/goals", "Goals"], ["/budget", "Budget"], ["/accounts", "Accounts"], ["/household", "Household"]] as const },
   { group: "Wealth", items: [["/investments", "Investments"], ["/business", "Business"], ["/debt", "Debt & Loans"]] as const },
-  { group: "Review", items: [["/reports", "Reports"], ["/settings", "Settings"]] as const }
+  { group: "Review", items: [["/reports", "Reports"], ["/settings", "Settings"], ["/guide", "User Guide"]] as const }
 ];
 
 const tabs = [
