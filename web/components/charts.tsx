@@ -2,20 +2,27 @@
 
 import { useId, useState } from "react";
 import { Card } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
+import { formatCurrency } from "@/lib/currency";
 
 export function NetWorthTrajectoryChart({
   currentNetWorth,
-  monthlySavings = 250000,
-  annualReturnRate = 0.12
+  monthlySavings,
+  annualReturnRate = 0.08,
+  currencyCode
 }: {
   currentNetWorth: number;
   monthlySavings?: number;
   annualReturnRate?: number;
+  currencyCode?: string;
 }) {
+  const { baseCurrency } = useBaseCurrency();
+  const ccy = currencyCode ?? baseCurrency;
+  const effectiveMonthlySavings = monthlySavings ?? (currentNetWorth > 0 ? Math.round(currentNetWorth * 0.03) : 500);
+
   const gradientId = useId();
   const [hoveredMonth, setHoveredMonth] = useState<number | null>(null);
 
-  // Generate 12-month projection based on actuarial compounding
   const points: { month: string; netWorth: number }[] = [];
   const monthNames = ["Now", "+1m", "+2m", "+3m", "+4m", "+5m", "+6m", "+7m", "+8m", "+9m", "+10m", "+11m", "+12m"];
   const monthlyRate = annualReturnRate / 12;
@@ -23,7 +30,7 @@ export function NetWorthTrajectoryChart({
   let balance = Math.max(0, currentNetWorth);
   for (let i = 0; i <= 12; i++) {
     points.push({ month: monthNames[i], netWorth: Math.round(balance) });
-    balance = balance * (1 + monthlyRate) + monthlySavings;
+    balance = balance * (1 + monthlyRate) + effectiveMonthlySavings;
   }
 
   const minVal = points[0].netWorth * 0.95;
@@ -48,7 +55,7 @@ export function NetWorthTrajectoryChart({
   return (
     <Card title="12-Month Net Worth Trajectory">
       <p className="sentence">
-        Projected trajectory compounding at {(annualReturnRate * 100).toFixed(0)}% p.a. with ₦{(monthlySavings / 1000).toFixed(0)}k/mo target contributions.
+        Illustrative projection compounding at {(annualReturnRate * 100).toFixed(0)}% p.a. with {formatCurrency(effectiveMonthlySavings, ccy)}/mo contributions.
       </p>
 
       <div style={{ position: "relative", width: "100%", overflowX: "auto" }}>
@@ -60,16 +67,13 @@ export function NetWorthTrajectoryChart({
             </linearGradient>
           </defs>
 
-          {/* Grid lines */}
           <line x1={padding} y1={padding} x2={width - padding} y2={padding} stroke="rgba(255,255,255,0.06)" strokeDasharray="3 3" />
           <line x1={padding} y1={height / 2} x2={width - padding} y2={height / 2} stroke="rgba(255,255,255,0.06)" strokeDasharray="3 3" />
           <line x1={padding} y1={height - padding} x2={width - padding} y2={height - padding} stroke="rgba(255,255,255,0.12)" />
 
-          {/* Shaded Area & Line */}
           <path d={areaD} fill={`url(#${gradientId})`} />
           <path d={pathD} fill="none" stroke="#1ee087" strokeWidth="2.5" strokeLinecap="round" />
 
-          {/* Data Points */}
           {points.map((pt, idx) => {
             const x = getX(idx);
             const y = getY(pt.netWorth);
@@ -78,7 +82,7 @@ export function NetWorthTrajectoryChart({
               <g key={pt.month} onMouseEnter={() => setHoveredMonth(idx)} onMouseLeave={() => setHoveredMonth(null)} style={{ cursor: "pointer" }}>
                 <circle cx={x} cy={y} r={isHovered ? 5 : 3} fill={isHovered ? "#ffffff" : "#1ee087"} />
                 {idx % 3 === 0 && (
-                  <text x={x} y={height - 10} fill="var(--text-muted)" fontSize="10" textAnchor="middle">
+                  <text x={x} y={height - 10} fill="var(--muted)" fontSize="10" textAnchor="middle">
                     {pt.month}
                   </text>
                 )}
@@ -99,7 +103,7 @@ export function NetWorthTrajectoryChart({
             fontSize: "0.8rem",
             color: "#e8f5ee"
           }}>
-            <strong>{points[hoveredMonth].month}:</strong> ₦{points[hoveredMonth].netWorth.toLocaleString()}
+            <strong>{points[hoveredMonth].month}:</strong> {formatCurrency(points[hoveredMonth].netWorth, ccy)}
           </div>
         )}
       </div>
@@ -111,13 +115,18 @@ export function CashFlowSankeyChart({
   income,
   expenses,
   savings,
-  family
+  family,
+  currencyCode
 }: {
   income: number;
   expenses: number;
   savings: number;
   family: number;
+  currencyCode?: string;
 }) {
+  const { baseCurrency } = useBaseCurrency();
+  const ccy = currencyCode ?? baseCurrency;
+
   const total = Math.max(income, expenses + savings + family, 1);
   const expPct = Math.round((expenses / total) * 100);
   const savPct = Math.round((savings / total) * 100);
@@ -130,7 +139,6 @@ export function CashFlowSankeyChart({
         Visual flow of recorded monthly inflows into living expenses, family commitments, and wealth accumulation. Transfers between own accounts are excluded.
       </p>
 
-      {/* Visual Stacked Flow Bar */}
       <div style={{ margin: "16px 0 12px 0" }}>
         <div style={{
           display: "flex",
@@ -138,16 +146,16 @@ export function CashFlowSankeyChart({
           height: 28,
           borderRadius: 6,
           overflow: "hidden",
-          border: "1px solid var(--border)"
+          border: "1px solid var(--line)"
         }}>
           {savPct > 0 && (
-            <div style={{ width: `${savPct}%`, backgroundColor: "#1ee087" }} title={`Savings & Investments: ₦${savings.toLocaleString()} (${savPct}%)`} />
+            <div style={{ width: `${savPct}%`, backgroundColor: "#1ee087" }} title={`Savings & Investments: ${formatCurrency(savings, ccy)} (${savPct}%)`} />
           )}
           {expPct > 0 && (
-            <div style={{ width: `${expPct}%`, backgroundColor: "#f0b429" }} title={`Personal Expenses: ₦${expenses.toLocaleString()} (${expPct}%)`} />
+            <div style={{ width: `${expPct}%`, backgroundColor: "#f0b429" }} title={`Personal Expenses: ${formatCurrency(expenses, ccy)} (${expPct}%)`} />
           )}
           {famPct > 0 && (
-            <div style={{ width: `${famPct}%`, backgroundColor: "#38bdf8" }} title={`Family Support: ₦${family.toLocaleString()} (${famPct}%)`} />
+            <div style={{ width: `${famPct}%`, backgroundColor: "#38bdf8" }} title={`Family Support: ${formatCurrency(family, ccy)} (${famPct}%)`} />
           )}
           {remPct > 0 && (
             <div style={{ width: `${remPct}%`, backgroundColor: "rgba(255,255,255,0.08)" }} title={`Unassigned / Remaining: ${remPct}%`} />
@@ -155,23 +163,22 @@ export function CashFlowSankeyChart({
         </div>
       </div>
 
-      {/* Legend & Amounts */}
       <div className="grid four" style={{ fontSize: "0.85rem", gap: 10 }}>
         <div style={{ padding: "8px 10px", background: "rgba(30, 224, 135, 0.08)", borderRadius: 6, border: "1px solid #1ee087" }}>
           <div style={{ color: "#1ee087", fontWeight: 600 }}>Savings & Invest ({savPct}%)</div>
-          <div style={{ fontWeight: 700, marginTop: 2 }}>₦{savings.toLocaleString()}</div>
+          <div style={{ fontWeight: 700, marginTop: 2 }}>{formatCurrency(savings, ccy)}</div>
         </div>
         <div style={{ padding: "8px 10px", background: "rgba(240, 180, 41, 0.08)", borderRadius: 6, border: "1px solid #f0b429" }}>
           <div style={{ color: "#f0b429", fontWeight: 600 }}>Living Expenses ({expPct}%)</div>
-          <div style={{ fontWeight: 700, marginTop: 2 }}>₦{expenses.toLocaleString()}</div>
+          <div style={{ fontWeight: 700, marginTop: 2 }}>{formatCurrency(expenses, ccy)}</div>
         </div>
         <div style={{ padding: "8px 10px", background: "rgba(56, 189, 248, 0.08)", borderRadius: 6, border: "1px solid #38bdf8" }}>
           <div style={{ color: "#38bdf8", fontWeight: 600 }}>Family Support ({famPct}%)</div>
-          <div style={{ fontWeight: 700, marginTop: 2 }}>₦{family.toLocaleString()}</div>
+          <div style={{ fontWeight: 700, marginTop: 2 }}>{formatCurrency(family, ccy)}</div>
         </div>
-        <div style={{ padding: "8px 10px", background: "rgba(255,255,255,0.02)", borderRadius: 6, border: "1px solid var(--border)" }}>
-          <div style={{ color: "var(--text-muted)", fontWeight: 600 }}>Total Inflow</div>
-          <div style={{ fontWeight: 700, marginTop: 2 }}>₦{income.toLocaleString()}</div>
+        <div style={{ padding: "8px 10px", background: "rgba(255,255,255,0.02)", borderRadius: 6, border: "1px solid var(--line)" }}>
+          <div style={{ color: "var(--muted)", fontWeight: 600 }}>Total Inflow</div>
+          <div style={{ fontWeight: 700, marginTop: 2 }}>{formatCurrency(income, ccy)}</div>
         </div>
       </div>
     </Card>
@@ -180,79 +187,80 @@ export function CashFlowSankeyChart({
 
 export function FireSimulatorWidget({
   currentInvestments = 0,
-  monthlyExpenses = 350000
+  monthlyExpenses,
+  currencyCode
 }: {
   currentInvestments?: number;
   monthlyExpenses?: number;
+  currencyCode?: string;
 }) {
-  const [annualSpend, setAnnualSpend] = useState(monthlyExpenses * 12);
-  const [monthlyContribution, setMonthlyContribution] = useState(200000);
-  const [expectedReturn, setExpectedReturn] = useState(14); // 14% nominal
-  const [inflationRate, setInflationRate] = useState(10); // 10% inflation
-  const [swrPercent, setSwrPercent] = useState(4.0); // 4% Rule
+  const { baseCurrency } = useBaseCurrency();
+  const ccy = currencyCode ?? baseCurrency;
+  const defaultMonthly = monthlyExpenses && monthlyExpenses > 0 ? monthlyExpenses : 3000;
 
-  // Real return rate = (1 + nominal) / (1 + inflation) - 1
-  const realRate = ((1 + expectedReturn / 100) / (1 + inflationRate / 100)) - 1;
-  const fireTarget = annualSpend / (swrPercent / 100);
+  const [annualSpend, setAnnualSpend] = useState(Math.round(defaultMonthly * 12));
+  const [monthlyContribution, setMonthlyContribution] = useState(Math.max(100, Math.round(defaultMonthly * 0.35)));
+  const [expectedReturn, setExpectedReturn] = useState(8);
+  const [inflationRate, setInflationRate] = useState(3);
+  const [swrPercent, setSwrPercent] = useState(4.0);
 
-  // Compute years to FIRE using actuarial compounding formula:
-  // FV = PV*(1+r)^n + PMT * [((1+r)^n - 1) / r]
+  const realRate = (1 + expectedReturn / 100) / (1 + inflationRate / 100) - 1;
+  const fireTarget = swrPercent > 0 ? annualSpend / (swrPercent / 100) : 0;
+
   let years = 0;
-  let accumulated = currentInvestments;
+  let accumulated = Math.max(0, currentInvestments);
   const annualSavings = monthlyContribution * 12;
 
-  while (accumulated < fireTarget && years < 50) {
+  while (accumulated < fireTarget && years < 60 && (annualSavings > 0 || realRate > 0)) {
     accumulated = accumulated * (1 + realRate) + annualSavings;
     years++;
   }
 
   return (
-    <Card title="30-Year Actuarial FIRE Simulator">
+    <Card title="Actuarial Financial Independence (FIRE) Simulator">
       <p className="sentence">
-        Calculates your Financial Independence target in today&apos;s real purchasing power, adjusted for Nigerian inflation and compounding returns.
+        Estimates your Financial Independence target in today&apos;s real purchasing power ({ccy}), adjusted for inflation and compounding returns.
       </p>
 
       <div className="grid two" style={{ gap: 16, marginTop: 14 }}>
         <div className="stack" style={{ gap: 12 }}>
-          <div>
-            <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block" }}>
-              Desired Annual Living Expense (Today&apos;s ₦): ₦{annualSpend.toLocaleString()}
-            </label>
+          <label style={{ fontSize: "0.8rem", color: "var(--muted)", display: "block" }}>
+            Desired Annual Living Expense ({ccy})
             <input
-              type="range"
-              min="1200000"
-              max="24000000"
-              step="300000"
+              type="number"
+              min="0"
+              step="any"
               value={annualSpend}
-              onChange={(e) => setAnnualSpend(Number(e.target.value))}
-              style={{ width: "100%" }}
+              onChange={(e) => setAnnualSpend(Math.max(0, Number(e.target.value) || 0))}
+              style={{ marginTop: 4 }}
             />
-          </div>
+          </label>
 
-          <div>
-            <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block" }}>
-              Monthly Investment Savings: ₦{monthlyContribution.toLocaleString()}/mo
-            </label>
+          <label style={{ fontSize: "0.8rem", color: "var(--muted)", display: "block" }}>
+            Monthly Investment Contribution ({ccy})
             <input
-              type="range"
-              min="50000"
-              max="2000000"
-              step="25000"
+              type="number"
+              min="0"
+              step="any"
               value={monthlyContribution}
-              onChange={(e) => setMonthlyContribution(Number(e.target.value))}
-              style={{ width: "100%" }}
+              onChange={(e) => setMonthlyContribution(Math.max(0, Number(e.target.value) || 0))}
+              style={{ marginTop: 4 }}
             />
-          </div>
+          </label>
 
-          <div className="grid two" style={{ gap: 10 }}>
-            <div>
-              <label style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Nominal Return: {expectedReturn}%</label>
-              <input type="range" min="8" max="25" value={expectedReturn} onChange={(e) => setExpectedReturn(Number(e.target.value))} style={{ width: "100%" }} />
-            </div>
-            <div>
-              <label style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>Inflation: {inflationRate}%</label>
-              <input type="range" min="5" max="20" value={inflationRate} onChange={(e) => setInflationRate(Number(e.target.value))} style={{ width: "100%" }} />
-            </div>
+          <div className="grid three" style={{ gap: 10 }}>
+            <label style={{ fontSize: "0.75rem", color: "var(--muted)" }}>
+              Return: {expectedReturn}%
+              <input type="range" min="2" max="25" value={expectedReturn} onChange={(e) => setExpectedReturn(Number(e.target.value))} style={{ width: "100%", marginTop: 4 }} />
+            </label>
+            <label style={{ fontSize: "0.75rem", color: "var(--muted)" }}>
+              Inflation: {inflationRate}%
+              <input type="range" min="0" max="25" value={inflationRate} onChange={(e) => setInflationRate(Number(e.target.value))} style={{ width: "100%", marginTop: 4 }} />
+            </label>
+            <label style={{ fontSize: "0.75rem", color: "var(--muted)" }}>
+              SWR: {swrPercent.toFixed(1)}%
+              <input type="range" min="2.5" max="6" step="0.5" value={swrPercent} onChange={(e) => setSwrPercent(Number(e.target.value))} style={{ width: "100%", marginTop: 4 }} />
+            </label>
           </div>
         </div>
 
@@ -265,17 +273,17 @@ export function FireSimulatorWidget({
           flexDirection: "column",
           justifyContent: "center"
         }}>
-          <div style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--text-muted)" }}>
-            Your FIRE Target (At {swrPercent}% SWR)
+          <div style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--muted)" }}>
+            FIRE Target ({swrPercent.toFixed(1)}% SWR)
           </div>
           <div style={{ fontSize: "1.8rem", fontWeight: 800, color: "#1ee087", marginTop: 4 }}>
-            ₦{Math.round(fireTarget).toLocaleString()}
+            {formatCurrency(Math.round(fireTarget), ccy)}
           </div>
           <p className="sentence" style={{ marginTop: 8 }}>
-            At this pace, with a <strong>{(realRate * 100).toFixed(1)}% real return</strong>, you achieve financial freedom in approximately:
+            At this pace, with a <strong>{(realRate * 100).toFixed(1)}% real return</strong>, projected horizon:
           </p>
           <div style={{ fontSize: "1.5rem", fontWeight: 700, color: "#ffffff", marginTop: 2 }}>
-            {years >= 50 ? "50+ years" : `${years} years (${new Date().getFullYear() + years})`}
+            {years >= 60 ? "60+ years" : `${years} years (${new Date().getFullYear() + years})`}
           </div>
         </div>
       </div>

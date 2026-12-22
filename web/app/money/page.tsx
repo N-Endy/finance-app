@@ -9,7 +9,7 @@ export default function MoneyPage() {
   const [nodes, setNodes] = useState<MoneyMapNode[]>([]);
   const [selected, setSelected] = useState<MoneyMapNode | null>(null);
 
-  useEffect(() => { void api.moneyMap().then(setNodes); }, []);
+  useEffect(() => { void api.moneyMap().then(setNodes).catch(() => {}); }, []);
 
   return (
     <Shell>

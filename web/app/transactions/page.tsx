@@ -2,16 +2,23 @@
 
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { Shell, Card, Reveal } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
 import { AskLedger } from "@/components/ask-ledger";
 import { OfflineIndicator } from "@/components/offline-indicator";
 import { api } from "@/lib/api";
 import { failMessage } from "@/lib/feedback";
+import { formatCurrency, POPULAR_CURRENCIES } from "@/lib/currency";
 import { savePendingTransaction, useOfflineQueue } from "@/lib/offline-queue";
-import type { Account, ParsedTransactionDraft, Preview, StatementParseResult, Transaction, NaturalLanguageParseResult } from "@/lib/types";
+import type { Account, Category, Preview, StatementParseResult, Transaction, NaturalLanguageParseResult } from "@/lib/types";
+
+const ACCOUNTS_CACHE_KEY = "financeos:cached-accounts";
+const CATEGORIES_CACHE_KEY = "financeos:cached-categories";
 
 export default function TransactionsPage() {
+  const { baseCurrency } = useBaseCurrency();
   const [rows, setRows] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [aiParsed, setAiParsed] = useState<NaturalLanguageParseResult | null>(null);
@@ -21,7 +28,6 @@ export default function TransactionsPage() {
   const [showDetail, setShowDetail] = useState(false);
   const [activeTab, setActiveTab] = useState<"quick" | "statement">("quick");
 
-  // Offline queue hook
   const { isOnline } = useOfflineQueue();
 
   // Statement Ingestion State
@@ -31,40 +37,74 @@ export default function TransactionsPage() {
   const [parseResult, setParseResult] = useState<StatementParseResult | null>(null);
   const [selectedDraftIndices, setSelectedDraftIndices] = useState<Set<number>>(new Set());
 
-  // Detailed entry state
+  // Detailed entry state (supports true offline queueing)
   const [detail, setDetail] = useState({
     date: new Date().toISOString().slice(0, 10),
     type: "Expense",
     accountId: "",
     counterpartyAccountId: "",
+    categoryId: "",
+    currency: baseCurrency,
     amount: "",
-    description: ""
+    fee: "0",
+    description: "",
+    isBusiness: false
   });
 
-  // Edit transaction state
-  const [editingId, setEditingId] = useState<string | null>(null);
+  // Inline edit state (preserves full metadata!)
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [editForm, setEditForm] = useState({
     date: "",
     type: "Expense",
     accountId: "",
+    counterpartyAccountId: "",
+    categoryId: "",
+    currency: baseCurrency,
     amount: "",
+    fee: "0",
     description: ""
   });
 
+  useEffect(() => {
+    setDetail((prev) => ({ ...prev, currency: prev.accountId ? prev.currency : baseCurrency }));
+  }, [baseCurrency]);
+
   async function load() {
-    const [txs, accs] = await Promise.all([
-      api.transactions(),
-      api.accounts()
-    ]);
-    setRows(txs);
-    setAccounts(accs);
-    if (!selectedAccountId && accs.length > 0) {
-      setSelectedAccountId(accs[0].id);
+    try {
+      const [txs, accs, cats] = await Promise.all([
+        api.transactions(),
+        api.accounts(),
+        api.categories().catch(() => [])
+      ]);
+      setRows(txs);
+      setAccounts(accs);
+      setCategories(cats);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(ACCOUNTS_CACHE_KEY, JSON.stringify(accs));
+        window.localStorage.setItem(CATEGORIES_CACHE_KEY, JSON.stringify(cats));
+      }
+      if (!selectedAccountId && accs.length > 0) setSelectedAccountId(accs[0].id);
+      if (!detail.accountId && accs.length > 0) {
+        setDetail((prev) => ({ ...prev, accountId: accs[0].id, currency: accs[0].currency || baseCurrency }));
+      }
+    } catch (err) {
+      if (!navigator.onLine && typeof window !== "undefined") {
+        const cachedAccs = JSON.parse(window.localStorage.getItem(ACCOUNTS_CACHE_KEY) || "[]") as Account[];
+        const cachedCats = JSON.parse(window.localStorage.getItem(CATEGORIES_CACHE_KEY) || "[]") as Category[];
+        setAccounts(cachedAccs);
+        setCategories(cachedCats);
+        setShowDetail(true);
+        if (cachedAccs.length > 0 && !detail.accountId) {
+          setDetail((prev) => ({ ...prev, accountId: cachedAccs[0].id, currency: cachedAccs[0].currency || baseCurrency }));
+        }
+      } else {
+        setError(failMessage(err));
+      }
     }
   }
 
   useEffect(() => {
-    void load().catch((err) => setError(failMessage(err)));
+    void load();
   }, []);
 
   async function previewQuick(event: FormEvent) {
@@ -84,6 +124,11 @@ export default function TransactionsPage() {
   async function handleAiParse(event?: FormEvent) {
     if (event) event.preventDefault();
     if (!text.trim()) return;
+    if (!isOnline) {
+      setShowDetail(true);
+      setMessage("You are offline — use the Detailed Entry form below to queue transactions locally.");
+      return;
+    }
     setError(null);
     setMessage(null);
     setBusy("ai-parse");
@@ -91,9 +136,7 @@ export default function TransactionsPage() {
       const res = await api.aiParseTx(text);
       setAiParsed(res);
       setPreview(null);
-      if (!res.success) {
-        setError(res.summary);
-      }
+      if (!res.success) setError(res.summary);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -124,7 +167,7 @@ export default function TransactionsPage() {
         await savePendingTransaction(aiParsed.proposedTransaction, aiParsed.summary);
         setAiParsed(null);
         setText("");
-        setMessage("Network error — saved to offline queue.");
+        setMessage("Network unavailable — saved to offline queue.");
       } catch (e2) {
         setError(failMessage(e2));
       }
@@ -141,8 +184,12 @@ export default function TransactionsPage() {
       type: p.type,
       accountId: p.accountId,
       counterpartyAccountId: p.counterpartyAccountId ?? "",
+      categoryId: p.categoryId ?? "",
+      currency: p.currency || baseCurrency,
       amount: String(p.amount),
-      description: p.description
+      fee: "0",
+      description: p.description,
+      isBusiness: p.isBusiness
     });
     setShowDetail(true);
   }
@@ -165,16 +212,11 @@ export default function TransactionsPage() {
         await load();
         setMessage("Recorded.");
       }
-    } catch (err) {
-      // If network failed, fall back to offline queue
-      try {
-        await savePendingTransaction(preview.proposed, preview.summary);
-        setPreview(null);
-        setText("");
-        setMessage("Network error: Transaction saved to offline queue. Will sync when online.");
-      } catch {
-        setError(failMessage(err));
-      }
+    } catch {
+      await savePendingTransaction(preview.proposed, preview.summary);
+      setPreview(null);
+      setText("");
+      setMessage("Network unreachable — transaction queued locally for sync.");
     } finally {
       setBusy(null);
     }
@@ -182,25 +224,62 @@ export default function TransactionsPage() {
 
   async function submitDetail(event: FormEvent) {
     event.preventDefault();
+    if (!detail.accountId || !detail.amount) {
+      setError("Select an account and enter an amount.");
+      return;
+    }
+    if (detail.type === "Transfer" && !detail.counterpartyAccountId) {
+      setError("Select a destination account for transfers.");
+      return;
+    }
     setError(null);
+    setMessage(null);
     setBusy("detail");
+
+    const selectedCat = categories.find((c) => c.id === detail.categoryId);
     const payload = {
       date: detail.date,
       type: detail.type,
       accountId: detail.accountId,
-      counterpartyAccountId: detail.counterpartyAccountId || null,
+      counterpartyAccountId: detail.type === "Transfer" ? (detail.counterpartyAccountId || null) : null,
       amount: Number(detail.amount),
-      fee: 0,
-      currency: "NGN",
-      description: detail.description,
-      isBusiness: false,
+      fee: Number(detail.fee) || 0,
+      currency: detail.currency || baseCurrency,
+      categoryId: detail.categoryId || null,
+      envelopeId: selectedCat?.envelopeId || null,
+      goalId: null,
+      businessId: null,
+      familyRecipientId: null,
+      description: detail.description || `${detail.type} entry`,
+      merchant: null,
+      notes: null,
+      tags: null,
+      isBusiness: detail.isBusiness,
       isRecurring: false
     };
 
+    // True offline-first capture: bypass server preview when offline!
+    if (!isOnline) {
+      try {
+        const summary = `${detail.type} ${formatCurrency(Number(detail.amount), payload.currency)} — ${payload.description}`;
+        await savePendingTransaction(payload, summary);
+        setDetail((prev) => ({ ...prev, amount: "", fee: "0", description: "" }));
+        setMessage("Queued offline in IndexedDB. Will sync automatically when back online.");
+      } catch (err) {
+        setError(failMessage(err));
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+
     try {
       setPreview(await api.preview({ detailed: payload }));
-    } catch (err) {
-      setError(failMessage(err));
+    } catch {
+      const summary = `${detail.type} ${formatCurrency(Number(detail.amount), payload.currency)} — ${payload.description}`;
+      await savePendingTransaction(payload, summary);
+      setDetail((prev) => ({ ...prev, amount: "", fee: "0", description: "" }));
+      setMessage("Ledger unreachable — transaction queued locally for sync.");
     } finally {
       setBusy(null);
     }
@@ -213,7 +292,7 @@ export default function TransactionsPage() {
     try {
       await api.voidTx(id);
       await load();
-      setMessage("Voided.");
+      setMessage("Transaction voided and live balance restored.");
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -222,31 +301,50 @@ export default function TransactionsPage() {
   }
 
   function startEdit(row: Transaction) {
-    setEditingId(row.id);
+    setEditingTx(row);
     setEditForm({
       date: row.date,
       type: row.type,
-      accountId: row.accountId ?? accounts[0]?.id ?? "",
-      amount: row.amount.minor != null ? String(row.amount.minor / 100) : "",
+      accountId: row.accountId,
+      counterpartyAccountId: row.counterpartyAccountId ?? "",
+      categoryId: row.categoryId ?? "",
+      currency: row.currency || row.amount.currencyCode || baseCurrency,
+      amount: row.amount.major != null ? String(row.amount.major) : "",
+      fee: row.fee.major != null ? String(row.fee.major) : "0",
       description: row.description
     });
   }
 
-  async function saveEdit(id: string) {
+  async function saveEdit() {
+    if (!editingTx) return;
     setError(null);
     setMessage(null);
-    setBusy(`edit-${id}`);
+    setBusy(`edit-${editingTx.id}`);
     try {
-      await api.updateTx(id, {
+      const chosenCat = categories.find((c) => c.id === editForm.categoryId);
+      await api.updateTx(editingTx.id, {
         date: editForm.date,
         type: editForm.type,
         accountId: editForm.accountId,
+        counterpartyAccountId: editForm.type === "Transfer" ? (editForm.counterpartyAccountId || null) : null,
         amount: Number(editForm.amount),
-        description: editForm.description
+        fee: Number(editForm.fee) || 0,
+        currency: editForm.currency || editingTx.currency || baseCurrency,
+        categoryId: editForm.categoryId || null,
+        envelopeId: chosenCat?.envelopeId ?? editingTx.envelopeId ?? null,
+        goalId: null,
+        businessId: null,
+        familyRecipientId: null,
+        description: editForm.description,
+        merchant: editingTx.merchant ?? null,
+        notes: editingTx.notes ?? null,
+        tags: editingTx.tags ?? null,
+        isBusiness: editingTx.isBusiness,
+        isRecurring: editingTx.isRecurring
       });
-      setEditingId(null);
+      setEditingTx(null);
       await load();
-      setMessage("Transaction updated. Balances readjusted automatically.");
+      setMessage("Transaction updated. Balances and metadata preserved.");
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -254,30 +352,26 @@ export default function TransactionsPage() {
     }
   }
 
-  // Handle statement file upload
   function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
       if (content) {
         setStatementText(content);
-        setMessage(`Loaded file: ${file.name} (${Math.round(file.size / 1024)} KB)`);
+        setMessage(`Loaded file: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
       }
     };
     reader.readAsText(file);
   }
 
-  // Parse statement
   async function handleParseStatement(event: FormEvent) {
     event.preventDefault();
     if (!statementText.trim()) {
       setError("Please paste statement content or select a file first.");
       return;
     }
-
     setError(null);
     setMessage(null);
     setBusy("parse");
@@ -287,17 +381,13 @@ export default function TransactionsPage() {
         bankFormat: bankFormat === "auto" ? undefined : bankFormat,
         defaultAccountId: selectedAccountId || undefined
       });
-
       setParseResult(result);
-      // Select all non-duplicate items by default
       const defaultSelected = new Set<number>();
       result.items.forEach((item) => {
-        if (!item.isDuplicate) {
-          defaultSelected.add(item.tempIndex);
-        }
+        if (!item.isDuplicate) defaultSelected.add(item.tempIndex);
       });
       setSelectedDraftIndices(defaultSelected);
-      setMessage(`Parsed ${result.totalParsed} transactions (${result.transfersCount} transfers detected, ${result.duplicatesCount} potential duplicates flagged).`);
+      setMessage(`Parsed ${result.totalParsed} rows (${result.transfersCount} transfers, ${result.duplicatesCount} potential duplicates).`);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -305,7 +395,6 @@ export default function TransactionsPage() {
     }
   }
 
-  // Toggle selection
   function toggleSelect(index: number) {
     const next = new Set(selectedDraftIndices);
     if (next.has(index)) next.delete(index);
@@ -313,28 +402,12 @@ export default function TransactionsPage() {
     setSelectedDraftIndices(next);
   }
 
-  function selectAll() {
-    if (!parseResult) return;
-    setSelectedDraftIndices(new Set(parseResult.items.map((i) => i.tempIndex)));
-  }
-
-  function deselectDuplicates() {
-    if (!parseResult) return;
-    const nonDups = new Set<number>();
-    parseResult.items.forEach((i) => {
-      if (!i.isDuplicate) nonDups.add(i.tempIndex);
-    });
-    setSelectedDraftIndices(nonDups);
-  }
-
-  // Commit selected statement transactions
   async function handleCommitStatement() {
     if (!parseResult || selectedDraftIndices.size === 0) return;
-
     const selectedItems = parseResult.items.filter((item) => selectedDraftIndices.has(item.tempIndex));
     const txPayloads = selectedItems.map((item) => {
       const matchedAcc = accounts.find((a) => a.id === (item.accountId || selectedAccountId));
-      const fallbackCurrency = matchedAcc?.latestBalance?.currencyCode || accounts[0]?.latestBalance?.currencyCode || "USD";
+      const ccy = item.currency || matchedAcc?.currency || baseCurrency;
       return {
         date: item.date,
         type: item.type,
@@ -342,12 +415,15 @@ export default function TransactionsPage() {
         counterpartyAccountId: item.counterpartyAccountId,
         amount: item.amount,
         fee: 0,
-        currency: item.currency || fallbackCurrency,
+        currency: ccy,
         categoryId: item.categoryId,
         envelopeId: null,
+        goalId: null,
+        businessId: null,
+        familyRecipientId: null,
         description: item.description,
+        merchant: null,
         notes: item.rawNarration !== item.description ? item.rawNarration : null,
-        source: "statement_import",
         tags: item.isTransfer ? "transfer,statement" : "statement",
         isBusiness: false,
         isRecurring: false
@@ -373,25 +449,18 @@ export default function TransactionsPage() {
   return (
     <Shell>
       <h1>Where did my money go?</h1>
-      <p className="lede">Record transactions, import bank statements from any institution, and inspect ledger facts.</p>
+      <p className="lede">Record transactions naturally, import CSV statements from any bank worldwide, or log offline.</p>
 
       <OfflineIndicator />
 
       {message && <p className="sentence">{message}</p>}
       {error && <p className="error">{error}</p>}
 
-      {/* Entry Mode Tabs */}
       <div className="row" style={{ gap: 8, marginBottom: 16 }}>
-        <button
-          className={`btn ${activeTab === "quick" ? "" : "ghost"}`}
-          onClick={() => setActiveTab("quick")}
-        >
+        <button className={`btn ${activeTab === "quick" ? "" : "ghost"}`} onClick={() => setActiveTab("quick")}>
           Single Entry
         </button>
-        <button
-          className={`btn ${activeTab === "statement" ? "" : "ghost"}`}
-          onClick={() => setActiveTab("statement")}
-        >
+        <button className={`btn ${activeTab === "statement" ? "" : "ghost"}`} onClick={() => setActiveTab("statement")}>
           Statement Ingestion
         </button>
       </div>
@@ -400,62 +469,108 @@ export default function TransactionsPage() {
         <>
           <Card title="Quick entry & AI Co-Pilot">
             <p className="sentence" style={{ margin: "0 0 0.75rem", fontSize: "0.85rem" }}>
-              Enter natural language (e.g. <em>&quot;Spent $42.50 at Trader Joe&apos;s for groceries yesterday&quot;</em> or <em>&quot;Sent 15,000 NGN to Kuda from OPay&quot;</em>) or classic shorthand.
+              Enter natural language in any currency (e.g. <em>&quot;Spent $42.50 on groceries yesterday&quot;</em> or <em>&quot;Moved €500 from Primary Checking to Emergency Vault&quot;</em>).
             </p>
             <form className="stack" onSubmit={handleAiParse}>
               <input
+                aria-label="Quick transaction entry"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="e.g. Spent $35 on Shell fuel from Chase"
-                style={{ fontSize: "0.95rem" }}
+                placeholder={`e.g. Spent ${formatCurrency(35, baseCurrency)} on groceries`}
               />
-              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                <button
-                  className="btn"
-                  type="submit"
-                  disabled={busy === "ai-parse"}
-                  style={{
-                    background: "rgba(16,185,129,0.2)",
-                    border: "1px solid rgba(16,185,129,0.5)",
-                    fontWeight: 600
-                  }}
-                >
-                  {busy === "ai-parse" ? "Parsing with AI..." : "✨ Parse with AI Co-Pilot"}
+              <div className="row" style={{ gap: "0.5rem" }}>
+                <button className="btn" type="submit" disabled={busy === "ai-parse" || !isOnline}>
+                  {busy === "ai-parse" ? "Parsing with AI…" : "Parse with AI Co-Pilot"}
                 </button>
-                <button
-                  className="btn ghost"
-                  type="button"
-                  disabled={busy === "preview"}
-                  onClick={previewQuick}
-                >
-                  {busy === "preview" ? "Checking..." : "Standard Regex Parse"}
+                <button className="btn ghost" type="button" disabled={busy === "preview" || !isOnline} onClick={previewQuick}>
+                  {busy === "preview" ? "Checking…" : "Standard Parse"}
                 </button>
               </div>
             </form>
           </Card>
 
-          <p><button className="btn ghost" onClick={() => setShowDetail((v) => !v)}>{showDetail ? "Hide" : "Show"} detailed entry</button></p>
+          <p>
+            <button className="btn ghost" onClick={() => setShowDetail((v) => !v)}>
+              {showDetail ? "Hide" : "Show"} detailed entry {!isOnline ? "(Offline Ready)" : ""}
+            </button>
+          </p>
+
           {showDetail && (
             <Reveal watch={showDetail}>
-              <Card title="Detailed entry">
+              <Card title={`Detailed entry${!isOnline ? " (Offline Queue Mode)" : ""}`}>
                 <form className="stack" onSubmit={submitDetail}>
-                  <input type="date" value={detail.date} onChange={(e) => setDetail({ ...detail, date: e.target.value })} />
-                  <select value={detail.type} onChange={(e) => setDetail({ ...detail, type: e.target.value })}>
-                    {["Income", "Expense", "Transfer", "Fee", "Savings", "Investment", "Refund", "Withdrawal", "Deposit", "Adjustment", "BusinessExpense", "BusinessRevenue"].map((t) => <option key={t}>{t}</option>)}
-                  </select>
-                  <select value={detail.accountId} onChange={(e) => setDetail({ ...detail, accountId: e.target.value })}>
-                    <option value="">Account</option>
-                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                  {detail.type === "Transfer" && (
-                    <select value={detail.counterpartyAccountId} onChange={(e) => setDetail({ ...detail, counterpartyAccountId: e.target.value })}>
-                      <option value="">Destination account</option>
-                      {accounts.filter((a) => a.id !== detail.accountId).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
-                  )}
-                  <input value={detail.amount} onChange={(e) => setDetail({ ...detail, amount: e.target.value })} placeholder="Amount" />
-                  <input value={detail.description} onChange={(e) => setDetail({ ...detail, description: e.target.value })} placeholder="Description" />
-                  <button className="btn" type="submit" disabled={busy === "detail"}>Preview detailed entry</button>
+                  <div className="grid three">
+                    <label>
+                      Date
+                      <input type="date" value={detail.date} onChange={(e) => setDetail({ ...detail, date: e.target.value })} required />
+                    </label>
+                    <label>
+                      Type
+                      <select value={detail.type} onChange={(e) => setDetail({ ...detail, type: e.target.value })}>
+                        {["Expense", "Income", "Transfer", "Fee", "Savings", "Investment", "Refund", "Withdrawal", "Deposit", "Adjustment", "BusinessExpense", "BusinessRevenue"].map((t) => <option key={t}>{t}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      Currency
+                      <select value={detail.currency} onChange={(e) => setDetail({ ...detail, currency: e.target.value })}>
+                        {POPULAR_CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code} ({c.symbol})</option>)}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="grid two">
+                    <label>
+                      Account *
+                      <select
+                        value={detail.accountId}
+                        onChange={(e) => {
+                          const acc = accounts.find((a) => a.id === e.target.value);
+                          setDetail({ ...detail, accountId: e.target.value, currency: acc?.currency || detail.currency });
+                        }}
+                        required
+                      >
+                        <option value="">Select account</option>
+                        {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
+                      </select>
+                    </label>
+
+                    {detail.type === "Transfer" ? (
+                      <label>
+                        Destination Account *
+                        <select value={detail.counterpartyAccountId} onChange={(e) => setDetail({ ...detail, counterpartyAccountId: e.target.value })} required>
+                          <option value="">Destination account</option>
+                          {accounts.filter((a) => a.id !== detail.accountId).map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
+                        </select>
+                      </label>
+                    ) : (
+                      <label>
+                        Category
+                        <select value={detail.categoryId} onChange={(e) => setDetail({ ...detail, categoryId: e.target.value })}>
+                          <option value="">Uncategorized</option>
+                          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="grid three">
+                    <label>
+                      Amount *
+                      <input type="number" step="any" min="0.01" required value={detail.amount} onChange={(e) => setDetail({ ...detail, amount: e.target.value })} placeholder="0.00" />
+                    </label>
+                    <label>
+                      Fee
+                      <input type="number" step="any" min="0" value={detail.fee} onChange={(e) => setDetail({ ...detail, fee: e.target.value })} placeholder="0.00" />
+                    </label>
+                    <label>
+                      Description *
+                      <input required value={detail.description} onChange={(e) => setDetail({ ...detail, description: e.target.value })} placeholder="e.g. Weekly groceries" />
+                    </label>
+                  </div>
+
+                  <button className="btn" type="submit" disabled={busy === "detail"}>
+                    {!isOnline ? "Save to Offline Queue" : "Preview detailed entry"}
+                  </button>
                 </form>
               </Card>
             </Reveal>
@@ -466,81 +581,69 @@ export default function TransactionsPage() {
       {activeTab === "statement" && (
         <Card title="Universal bank & statement parser">
           <p className="sentence">
-            Universal statement ingestion. Upload or paste statement exports from any financial institution, global bank, digital wallet, or standard CSV format (Date, Description, Amount, Debit/Credit). Transfers between your accounts are automatically detected and prevented from double-counting.
+            Upload or paste CSV statement exports from any global bank or fintech. Transfers between your accounts and potential duplicates are automatically flagged.
           </p>
 
           <form className="stack" onSubmit={handleParseStatement} style={{ marginTop: 12 }}>
             <div className="grid two">
-              <div>
-                <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                  Bank Format
-                </label>
+              <label>
+                Bank Format
                 <select value={bankFormat} onChange={(e) => setBankFormat(e.target.value)}>
                   <option value="auto">Auto-detect format (Universal)</option>
-                  <option value="generic">Universal Bank CSV (Date, Narration, Amount / Debit & Credit)</option>
-                  <option value="chase">Chase / Bank of America / Wells Fargo</option>
-                  <option value="revolut">Revolut / Monzo / Wise</option>
-                  <option value="stanbic">Stanbic IBTC Bank</option>
-                  <option value="opay">OPay Wallet / Bank</option>
-                  <option value="kuda">Kuda Microfinance Bank</option>
+                  <option value="generic">Universal Bank CSV (Date, Description, Amount / Debit & Credit)</option>
+                  <option value="chase">Chase / BofA / Wells Fargo</option>
+                  <option value="revolut">Revolut</option>
+                  <option value="wise">Wise</option>
+                  <option value="monzo">Monzo</option>
+                  <option value="stanbic">Stanbic IBTC</option>
+                  <option value="opay">OPay</option>
+                  <option value="kuda">Kuda</option>
                   <option value="access">Access Bank</option>
                 </select>
-              </div>
+              </label>
 
-              <div>
-                <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                  Target Account
-                </label>
+              <label>
+                Target Account
                 <select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)}>
                   <option value="">Auto-match from statement</option>
-                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.institution})</option>)}
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
                 </select>
-              </div>
+              </label>
             </div>
 
-            <div>
-              <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                Upload statement file (CSV or text)
-              </label>
+            <label>
+              Upload statement file (.csv or .txt)
               <input type="file" accept=".csv,.txt" onChange={handleFileUpload} />
-            </div>
+            </label>
 
-            <div>
-              <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                Or paste statement CSV text here
-              </label>
+            <label>
+              Or paste CSV text
               <textarea
                 rows={5}
                 value={statementText}
                 onChange={(e) => setStatementText(e.target.value)}
-                placeholder="Paste CSV rows (e.g. Date, Description, Amount, or exports from your bank or fintech)..."
+                placeholder="Date,Description,Amount,Currency..."
               />
-            </div>
+            </label>
 
             <button className="btn" type="submit" disabled={busy === "parse" || !statementText.trim()}>
               {busy === "parse" ? "Analyzing Statement…" : "Parse & Analyze Statement"}
             </button>
           </form>
 
-          {/* Parsed Results Review */}
           {parseResult && (
-            <div style={{ marginTop: 24, borderTop: "1px solid var(--border)", paddingTop: 16 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
+            <div style={{ marginTop: 24, borderTop: "1px solid var(--line)", paddingTop: 16 }}>
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: 14 }}>
                 <div>
                   <h3 style={{ margin: 0 }}>Review Parsed Transactions</h3>
                   <p className="sentence" style={{ margin: "2px 0 0 0" }}>
-                    Detected: <strong style={{ textTransform: "capitalize" }}>{parseResult.detectedBank}</strong> · {parseResult.totalParsed} items · {parseResult.transfersCount} transfers · {parseResult.duplicatesCount} potential duplicates
+                    Format: <strong style={{ textTransform: "capitalize" }}>{parseResult.detectedBank}</strong> · {parseResult.totalParsed} rows · {parseResult.transfersCount} transfers · {parseResult.duplicatesCount} duplicates
                   </p>
                 </div>
-
                 <div className="row" style={{ gap: 8 }}>
-                  <button className="btn ghost" onClick={selectAll}>Select all</button>
-                  <button className="btn ghost" onClick={deselectDuplicates}>Deselect duplicates</button>
-                  <button
-                    className="btn"
-                    disabled={selectedDraftIndices.size === 0 || busy === "commit_statement"}
-                    onClick={() => void handleCommitStatement()}
-                  >
+                  <button className="btn ghost" onClick={() => setSelectedDraftIndices(new Set(parseResult.items.map((i) => i.tempIndex)))}>Select all</button>
+                  <button className="btn ghost" onClick={() => setSelectedDraftIndices(new Set(parseResult.items.filter((i) => !i.isDuplicate).map((i) => i.tempIndex)))}>Deselect duplicates</button>
+                  <button className="btn" disabled={selectedDraftIndices.size === 0 || busy === "commit_statement"} onClick={() => void handleCommitStatement()}>
                     {busy === "commit_statement" ? "Committing…" : `Commit ${selectedDraftIndices.size} to Ledger`}
                   </button>
                 </div>
@@ -563,81 +666,19 @@ export default function TransactionsPage() {
                     {parseResult.items.map((item) => {
                       const isChecked = selectedDraftIndices.has(item.tempIndex);
                       return (
-                        <tr
-                          key={item.tempIndex}
-                          style={{
-                            opacity: isChecked ? 1 : 0.45,
-                            backgroundColor: item.isDuplicate ? "rgba(240, 180, 41, 0.05)" : item.isTransfer ? "rgba(30, 224, 135, 0.04)" : "transparent"
-                          }}
-                        >
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => toggleSelect(item.tempIndex)}
-                            />
-                          </td>
+                        <tr key={item.tempIndex} style={{ opacity: isChecked ? 1 : 0.45 }}>
+                          <td><input type="checkbox" checked={isChecked} onChange={() => toggleSelect(item.tempIndex)} /></td>
                           <td style={{ whiteSpace: "nowrap" }}>{item.date}</td>
-                          <td>
-                            <span style={{
-                              padding: "2px 6px",
-                              borderRadius: 4,
-                              fontSize: "0.75rem",
-                              fontWeight: 600,
-                              backgroundColor: item.isTransfer ? "rgba(30, 224, 135, 0.15)" : item.type === "Income" ? "rgba(42, 233, 151, 0.15)" : "rgba(255, 255, 255, 0.08)",
-                              color: item.isTransfer ? "#1ee087" : item.type === "Income" ? "#2ae997" : "inherit"
-                            }}>
-                              {item.type}
-                            </span>
-                          </td>
+                          <td><span className="badge">{item.type}</span></td>
                           <td style={{ whiteSpace: "nowrap", fontWeight: 600 }}>
-                            ₦{item.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {formatCurrency(item.amount, item.currency || baseCurrency)}
                           </td>
-                          <td title={item.rawNarration}>
-                            <div>{item.description}</div>
-                            {item.rawNarration !== item.description && (
-                              <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{item.rawNarration}</div>
-                            )}
-                          </td>
+                          <td>{item.description}</td>
                           <td>{item.accountName || "Default"}</td>
                           <td>
-                            {item.isTransfer && (
-                              <span style={{
-                                display: "inline-block",
-                                padding: "2px 6px",
-                                borderRadius: 4,
-                                fontSize: "0.7rem",
-                                backgroundColor: "rgba(30, 224, 135, 0.2)",
-                                color: "#1ee087",
-                                marginRight: 4
-                              }}>
-                                Transfer ({item.counterpartyAccountName || "Own Account"})
-                              </span>
-                            )}
-                            {item.isDuplicate && (
-                              <span style={{
-                                display: "inline-block",
-                                padding: "2px 6px",
-                                borderRadius: 4,
-                                fontSize: "0.7rem",
-                                backgroundColor: "rgba(240, 180, 41, 0.2)",
-                                color: "#f0b429"
-                              }} title={item.duplicateReason || "Duplicate"}>
-                                Duplicate warning
-                              </span>
-                            )}
-                            {item.needsReview && !item.isTransfer && !item.isDuplicate && (
-                              <span style={{
-                                display: "inline-block",
-                                padding: "2px 6px",
-                                borderRadius: 4,
-                                fontSize: "0.7rem",
-                                backgroundColor: "rgba(255, 255, 255, 0.1)",
-                                color: "var(--text-muted)"
-                              }}>
-                                Uncategorized
-                              </span>
-                            )}
+                            {item.isTransfer && <span className="badge confirmed">Transfer</span>}
+                            {item.isDuplicate && <span className="badge watch" title={item.duplicateReason || "Duplicate"}>Duplicate</span>}
+                            {item.needsReview && !item.isTransfer && !item.isDuplicate && <span className="badge">Uncategorized</span>}
                           </td>
                         </tr>
                       );
@@ -654,70 +695,29 @@ export default function TransactionsPage() {
 
       {aiParsed && (
         <Reveal watch={aiParsed.summary}>
-          <Card title="✨ AI Co-Pilot Transaction Extraction">
-            <div style={{ padding: "0.5rem 0", marginBottom: "0.75rem" }}>
-              <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--foreground, #fff)" }}>
-                {aiParsed.summary}
-              </div>
-              {aiParsed.clarifications.length > 0 && (
-                <div style={{ marginTop: "0.4rem" }}>
-                  {aiParsed.clarifications.map((c, i) => (
-                    <div key={i} style={{ fontSize: "0.8rem", color: "#f59e0b" }}>
-                      💡 {c}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
+          <Card title="AI Co-Pilot Transaction Extraction">
+            <p className="sentence" style={{ fontWeight: 600 }}>{aiParsed.summary}</p>
+            {aiParsed.clarifications.map((c, i) => <p key={i} className="lede">{c}</p>)}
             {aiParsed.proposedTransaction && (
-              <div style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                gap: "0.5rem",
-                padding: "0.75rem",
-                background: "rgba(0,0,0,0.25)",
-                borderRadius: "6px",
-                border: "1px solid rgba(255,255,255,0.08)",
-                marginBottom: "1rem",
-                fontSize: "0.85rem"
-              }}>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Amount:</span> <strong>{aiParsed.proposedTransaction.amount} {aiParsed.proposedTransaction.currency}</strong></div>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Type:</span> <strong>{aiParsed.proposedTransaction.type}</strong></div>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Account:</span> <strong>{aiParsed.accountName}</strong></div>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Envelope:</span> <strong>{aiParsed.envelopeName || "Unassigned"}</strong></div>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Date:</span> <strong>{aiParsed.proposedTransaction.date}</strong></div>
-                <div><span style={{ color: "var(--muted, #8e9e96)" }}>Category:</span> <strong>{aiParsed.categoryName || "General"}</strong></div>
+              <div className="grid three" style={{ gap: "0.5rem", marginBottom: "1rem", fontSize: "0.85rem" }}>
+                <div>Amount: <strong>{formatCurrency(aiParsed.proposedTransaction.amount, aiParsed.proposedTransaction.currency)}</strong></div>
+                <div>Type: <strong>{aiParsed.proposedTransaction.type}</strong></div>
+                <div>Account: <strong>{aiParsed.accountName}</strong></div>
+                <div>Date: <strong>{aiParsed.proposedTransaction.date}</strong></div>
+                <div>Envelope: <strong>{aiParsed.envelopeName || "Unassigned"}</strong></div>
+                <div>Category: <strong>{aiParsed.categoryName || "General"}</strong></div>
               </div>
             )}
-
-            <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
+            <div className="row" style={{ gap: "0.75rem" }}>
               {aiParsed.proposedTransaction && (
-                <button
-                  className="btn"
-                  disabled={busy === "confirm-ai"}
-                  onClick={() => void confirmAiParse()}
-                  style={{ fontWeight: 600 }}
-                >
-                  {busy === "confirm-ai" ? "Recording to ledger..." : "Confirm & Commit to Ledger"}
+                <button className="btn" disabled={busy === "confirm-ai"} onClick={() => void confirmAiParse()}>
+                  {busy === "confirm-ai" ? "Recording…" : "Confirm & Commit"}
                 </button>
               )}
               {aiParsed.proposedTransaction && (
-                <button
-                  className="btn ghost"
-                  type="button"
-                  onClick={populateDetailFromAi}
-                >
-                  Edit in Detailed Form
-                </button>
+                <button className="btn ghost" type="button" onClick={populateDetailFromAi}>Edit in Detailed Form</button>
               )}
-              <button
-                className="btn ghost"
-                type="button"
-                onClick={() => setAiParsed(null)}
-              >
-                Dismiss
-              </button>
+              <button className="btn ghost" type="button" onClick={() => setAiParsed(null)}>Dismiss</button>
             </div>
           </Card>
         </Reveal>
@@ -734,81 +734,73 @@ export default function TransactionsPage() {
         </Reveal>
       )}
 
-      <table className="table" style={{ marginTop: 24 }}>
-        <thead><tr><th>Date</th><th>Account</th><th>Type</th><th>Description</th><th>Amount</th><th>Actions</th></tr></thead>
-        <tbody>
-          {rows.map((row) => (
-            editingId === row.id ? (
-              <tr key={row.id} style={{ backgroundColor: "rgba(255, 255, 255, 0.05)" }}>
-                <td>
-                  <input
-                    type="date"
-                    value={editForm.date}
-                    onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
-                    style={{ width: "130px", padding: "4px" }}
-                  />
-                </td>
-                <td>
-                  <select
-                    value={editForm.accountId}
-                    onChange={(e) => setEditForm({ ...editForm, accountId: e.target.value })}
-                    style={{ padding: "4px" }}
-                  >
-                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </select>
-                </td>
-                <td>
-                  <select
-                    value={editForm.type}
-                    onChange={(e) => setEditForm({ ...editForm, type: e.target.value })}
-                    style={{ padding: "4px" }}
-                  >
-                    {["Income", "Expense", "Fee", "Savings", "Investment", "Refund", "Withdrawal", "Deposit", "Adjustment", "BusinessExpense", "BusinessRevenue"].map((t) => (
-                      <option key={t}>{t}</option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <input
-                    value={editForm.description}
-                    onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                    style={{ width: "100%", padding: "4px" }}
-                  />
-                </td>
-                <td>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editForm.amount}
-                    onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
-                    style={{ width: "100px", padding: "4px" }}
-                  />
-                </td>
-                <td>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <button className="btn" disabled={busy === `edit-${row.id}`} onClick={() => void saveEdit(row.id)}>Save</button>
-                    <button className="btn ghost" onClick={() => setEditingId(null)}>Cancel</button>
-                  </div>
-                </td>
-              </tr>
-            ) : (
-              <tr key={row.id}>
-                <td>{row.date}</td>
-                <td>{row.accountName}</td>
-                <td>{row.type}{row.isTransfer ? " · transfer" : ""}{row.isBetting ? " · betting" : ""}</td>
-                <td>{row.description}</td>
-                <td>{row.amount.formatted}</td>
-                <td>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <button className="btn ghost" onClick={() => startEdit(row)}>Edit</button>
-                    <button className="btn ghost" disabled={busy === row.id} onClick={() => void voidRow(row.id)}>Void</button>
-                  </div>
-                </td>
-              </tr>
-            )
-          ))}
-        </tbody>
-      </table>
+      <div style={{ overflowX: "auto", marginTop: 24 }}>
+        <table className="table">
+          <thead>
+            <tr><th>Date</th><th>Account</th><th>Type</th><th>Category</th><th>Description</th><th>Amount</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              editingTx?.id === row.id ? (
+                <tr key={row.id}>
+                  <td><input type="date" value={editForm.date} onChange={(e) => setEditForm({ ...editForm, date: e.target.value })} /></td>
+                  <td>
+                    <select value={editForm.accountId} onChange={(e) => setEditForm({ ...editForm, accountId: e.target.value })}>
+                      {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={editForm.type} onChange={(e) => setEditForm({ ...editForm, type: e.target.value })}>
+                      {["Expense", "Income", "Transfer", "Fee", "Savings", "Investment", "Refund", "Withdrawal", "Deposit", "Adjustment", "BusinessExpense", "BusinessRevenue"].map((t) => (
+                        <option key={t}>{t}</option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={editForm.categoryId} onChange={(e) => setEditForm({ ...editForm, categoryId: e.target.value })}>
+                      <option value="">Uncategorized</option>
+                      {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                  </td>
+                  <td><input value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} /></td>
+                  <td>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <input type="number" step="0.01" value={editForm.amount} onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })} style={{ width: 90 }} />
+                      <select value={editForm.currency} onChange={(e) => setEditForm({ ...editForm, currency: e.target.value })} style={{ width: 76 }}>
+                        {POPULAR_CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                      </select>
+                    </div>
+                  </td>
+                  <td>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button className="btn" disabled={busy === `edit-${row.id}`} onClick={() => void saveEdit()}>Save</button>
+                      <button className="btn ghost" onClick={() => setEditingTx(null)}>Cancel</button>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={row.id}>
+                  <td style={{ whiteSpace: "nowrap" }}>{row.date}</td>
+                  <td>{row.accountName}</td>
+                  <td>{row.type}{row.isTransfer ? " · transfer" : ""}{row.isBetting ? " · betting" : ""}</td>
+                  <td>{row.category || "—"}</td>
+                  <td>{row.description}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{row.amount.formatted}</td>
+                  <td>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button className="btn ghost" onClick={() => startEdit(row)}>Edit</button>
+                      <button className="btn ghost" disabled={busy === row.id} onClick={() => void voidRow(row.id)}>Void</button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            ))}
+            {rows.length === 0 && (
+              <tr><td colSpan={7} className="lede">No transactions recorded yet.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </Shell>
   );
 }

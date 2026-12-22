@@ -11,4 +11,7 @@
 web/out
 .agents
 .agent
+.dotnet
+.nuget
+.local
 **/.DS_Store

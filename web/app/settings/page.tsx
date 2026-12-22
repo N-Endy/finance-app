@@ -1,16 +1,32 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { Shell, Card } from "@/components/ui";
+import { Shell, Card, ConfirmModal } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
 import { api } from "@/lib/api";
+import { POPULAR_CURRENCIES } from "@/lib/currency";
 import { failMessage } from "@/lib/feedback";
 import type { Settings, AuthStatus } from "@/lib/types";
 
 export default function SettingsPage() {
+  const { setBaseCurrency } = useBaseCurrency();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [user, setUser] = useState<AuthStatus | null>(null);
+
+  const [currencyDraft, setCurrencyDraft] = useState("USD");
   const [allowance, setAllowance] = useState("");
+  const [watchPercent, setWatchPercent] = useState("70");
+  const [warningPercent, setWarningPercent] = useState("85");
+  const [overBudgetPercent, setOverBudgetPercent] = useState("100");
+  const [businessReinvestPercent, setBusinessReinvestPercent] = useState("70");
+  const [businessPersonalPercent, setBusinessPersonalPercent] = useState("30");
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmResetWorkspace, setConfirmResetWorkspace] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -19,26 +35,71 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  useEffect(() => {
-    void api.settings().then((row) => {
-      setSettings(row);
-      setAllowance(row.opayAllowance.major != null ? String(row.opayAllowance.major) : "");
-    }).catch((err) => setError(failMessage(err)));
+  function hydrateSettings(row: Settings) {
+    setSettings(row);
+    setCurrencyDraft(row.baseCurrency || "USD");
+    setAllowance(row.monthlyAllowance?.major != null ? String(row.monthlyAllowance.major) : "");
+    setWatchPercent(String(row.watchPercent));
+    setWarningPercent(String(row.warningPercent));
+    setOverBudgetPercent(String(row.overBudgetPercent));
+    setBusinessReinvestPercent(String(row.businessReinvestPercent));
+    setBusinessPersonalPercent(String(row.businessPersonalPercent));
+    if (row.baseCurrency) setBaseCurrency(row.baseCurrency);
+  }
 
+  useEffect(() => {
+    void api.settings().then(hydrateSettings).catch((err) => setError(failMessage(err)));
     void api.me().then((me) => {
       setUser(me);
+      if (me.baseCurrency) setBaseCurrency(me.baseCurrency);
     }).catch(() => {});
   }, []);
 
-  async function save(event: FormEvent) {
+  async function savePreferences(event: FormEvent) {
     event.preventDefault();
     setError(null);
     setMessage(null);
-    setBusy("allowance");
+    setBusy("preferences");
     try {
-      await api.updateSettings({ opayAllowance: Number(allowance) });
-      setSettings(await api.settings());
-      setMessage("Monthly discretionary allowance saved. Spending threshold alerts are now active.");
+      await api.updateSettings({
+        baseCurrency: currencyDraft.trim().toUpperCase() || undefined,
+        monthlyAllowance: allowance !== "" ? Number(allowance) : undefined,
+        watchPercent: Number(watchPercent),
+        warningPercent: Number(warningPercent),
+        overBudgetPercent: Number(overBudgetPercent),
+        businessReinvestPercent: Number(businessReinvestPercent),
+        businessPersonalPercent: Number(businessPersonalPercent)
+      });
+      const updated = await api.settings();
+      hydrateSettings(updated);
+      setUser((prev) => prev ? { ...prev, baseCurrency: updated.baseCurrency } : prev);
+      setMessage("Workspace preferences, base currency, and alert thresholds saved.");
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleChangePassword(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setMessage(null);
+    if (newPassword.length < 8) {
+      setError("New password must be at least 8 characters long.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("New password and confirmation do not match.");
+      return;
+    }
+    setBusy("password");
+    try {
+      await api.changePassword({ currentPassword, newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setMessage("Password updated successfully.");
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -53,7 +114,7 @@ export default function SettingsPage() {
     try {
       await api.deleteAll();
       setConfirmClear(false);
-      setMessage("Entered figures cleared. The plan (accounts, jobs, allocation lines) is kept.");
+      setMessage("Entered figures cleared. Your accounts, income sources, and allocation plan remain intact.");
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -61,21 +122,34 @@ export default function SettingsPage() {
     }
   }
 
+  async function handleResetWorkspace() {
+    setBusy("reset-workspace");
+    setError(null);
+    try {
+      await api.resetWorkspace();
+      window.location.href = "/onboarding";
+    } catch (err) {
+      setError(failMessage(err));
+      setBusy(null);
+      setConfirmResetWorkspace(false);
+    }
+  }
+
   return (
     <Shell>
       <h1>Settings</h1>
-      <p className="lede">Account session, discretionary spending limits, data export, and database lifecycle management.</p>
-      {message && <p className="sentence">{message}</p>}
+      <p className="lede">Account session, base currency, discretionary spending limits, password security, data export, and lifecycle management.</p>
+      {message && <p className="sentence" style={{ color: "var(--accent)" }}>{message}</p>}
       {error && <p className="error">{error}</p>}
 
-      <Card title="Account & Active Session">
+      <Card title="Account &amp; Active Session">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
           <div>
             <p className="sentence" style={{ fontSize: "1.1rem", fontWeight: 600, color: "var(--ink)", margin: 0 }}>
               {user?.displayName || "Account Owner"}
             </p>
             <p className="lede" style={{ margin: "4px 0 0", fontSize: "0.88rem" }}>
-              {user?.email || "Authenticated"} · Base Currency: <strong>{user?.baseCurrency || "USD"}</strong>
+              {user?.email || "Authenticated"} · Base Currency: <strong>{settings?.baseCurrency || user?.baseCurrency || "USD"}</strong>
             </p>
           </div>
           <button
@@ -96,17 +170,138 @@ export default function SettingsPage() {
       </Card>
 
       {settings && (
-        <Card title="Monthly Spending Allowance & Alert Bands">
-          <p className="sentence">Current discretionary spending allowance: {settings.opayAllowance.formatted}. Alerts fire when your spending approaches this ceiling.</p>
-          <form className="row" onSubmit={save}>
-            <input value={allowance} onChange={(e) => setAllowance(e.target.value)} type="number" min="0" step="any" placeholder="e.g. 500" />
-            <button className="btn" type="submit" disabled={busy === "allowance"}>Save allowance</button>
+        <Card title="Base Currency, Monthly Allowance &amp; Alert Bands">
+          <p className="sentence">
+            Current discretionary spending ceiling: <strong>{settings.monthlyAllowance?.formatted ?? "Not set"}</strong>. Alerts fire as monthly discretionary spend approaches this limit.
+          </p>
+          <form className="stack" onSubmit={savePreferences} style={{ marginTop: 12 }}>
+            <div className="grid two">
+              <label>
+                Workspace Base Currency
+                <select value={currencyDraft} onChange={(e) => setCurrencyDraft(e.target.value)}>
+                  {POPULAR_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>{c.code} — {c.name} ({c.symbol})</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Monthly Discretionary Allowance ({currencyDraft})
+                <input
+                  value={allowance}
+                  onChange={(e) => setAllowance(e.target.value)}
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="e.g. 500"
+                />
+              </label>
+            </div>
+            <div className="grid three">
+              <label>
+                Watch Band (%)
+                <input type="number" min="1" max="100" value={watchPercent} onChange={(e) => setWatchPercent(e.target.value)} />
+              </label>
+              <label>
+                Warning Band (%)
+                <input type="number" min="1" max="150" value={warningPercent} onChange={(e) => setWarningPercent(e.target.value)} />
+              </label>
+              <label>
+                Over-Budget Band (%)
+                <input type="number" min="1" max="200" value={overBudgetPercent} onChange={(e) => setOverBudgetPercent(e.target.value)} />
+              </label>
+            </div>
+            <div className="grid two">
+              <label>
+                Business Reinvest Split (%)
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={businessReinvestPercent}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setBusinessReinvestPercent(e.target.value);
+                    if (!Number.isNaN(v) && v >= 0 && v <= 100) {
+                      setBusinessPersonalPercent(String(100 - v));
+                    }
+                  }}
+                />
+              </label>
+              <label>
+                Business Personal Draw Split (%)
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={businessPersonalPercent}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setBusinessPersonalPercent(e.target.value);
+                    if (!Number.isNaN(v) && v >= 0 && v <= 100) {
+                      setBusinessReinvestPercent(String(100 - v));
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <div className="row">
+              <button className="btn" type="submit" disabled={busy === "preferences"}>
+                {busy === "preferences" ? "Saving..." : "Save Preferences"}
+              </button>
+            </div>
           </form>
-          <p className="lede">Watch {settings.watchPercent}% · warning {settings.warningPercent}% · over {settings.overBudgetPercent}% · Business reinvest/personal split {settings.businessReinvestPercent}/{settings.businessPersonalPercent}%</p>
         </Card>
       )}
 
-      <Card title="Workspace Structure & Clean Start">
+      <Card title="Security &amp; Password">
+        <p className="sentence">Update the password used to sign in to your Finance OS account.</p>
+        <form className="stack" onSubmit={handleChangePassword} style={{ marginTop: 12 }}>
+          <div className="grid three">
+            <label>
+              Current Password
+              <input
+                type="password"
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Enter current password"
+              />
+            </label>
+            <label>
+              New Password (8+ chars)
+              <input
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Enter new password"
+              />
+            </label>
+            <label>
+              Confirm New Password
+              <input
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+              />
+            </label>
+          </div>
+          <div className="row">
+            <button className="btn" type="submit" disabled={busy === "password"}>
+              {busy === "password" ? "Updating..." : "Change Password"}
+            </button>
+          </div>
+        </form>
+      </Card>
+
+      <Card title="Workspace Structure &amp; Clean Start">
         <p className="sentence">
           Want to start over with fresh accounts, a new base currency, or a different budgeting framework?
         </p>
@@ -117,24 +312,15 @@ export default function SettingsPage() {
           <button
             type="button"
             className="btn ghost"
-            style={{ color: "#facc15", borderColor: "rgba(250, 204, 21, 0.4)" }}
-            onClick={async () => {
-              if (confirm("Are you sure you want to reset your workspace? All existing accounts and envelopes will be cleared so you can configure fresh accounts.")) {
-                try {
-                  await api.resetWorkspace();
-                  window.location.href = "/onboarding";
-                } catch (err) {
-                  setError(failMessage(err));
-                }
-              }
-            }}
+            style={{ color: "var(--watch)", borderColor: "rgba(224, 168, 74, 0.4)" }}
+            onClick={() => setConfirmResetWorkspace(true)}
           >
-            Reset Workspace & Re-Run Setup
+            Reset Workspace &amp; Re-Run Setup
           </button>
         </div>
       </Card>
 
-      <Card title="Export & Data Portability">
+      <Card title="Export &amp; Data Portability">
         <p className="sentence">Download your complete financial records in multiple formats for your own records or portability.</p>
         <div className="row" style={{ marginTop: 8 }}>
           <a className="btn" href={api.exportUrl("csv")}>CSV Summary</a>
@@ -144,9 +330,9 @@ export default function SettingsPage() {
         </div>
       </Card>
 
-      <Card title="Account Lifecycle & Privacy">
+      <Card title="Account Lifecycle &amp; Privacy">
         <p className="sentence">
-          GDPR & Privacy Controls: Permanently purge your account, accounts, transactions, and envelopes from the database.
+          GDPR &amp; Privacy Controls: Permanently purge your account, accounts, transactions, and envelopes from the database.
         </p>
         <div style={{ marginTop: 8 }}>
           <button
@@ -158,7 +344,7 @@ export default function SettingsPage() {
               setDeleteModalOpen(true);
             }}
           >
-            Permanently Delete My Account & All Data
+            Permanently Delete My Account &amp; All Data
           </button>
         </div>
       </Card>
@@ -175,8 +361,19 @@ export default function SettingsPage() {
             </div>
           </div>
         )}
-        <p className="lede">Removes balances, holdings, transactions, and FX you entered. Accounts, jobs, and allocation plan lines stay. You fill the figures again.</p>
+        <p className="lede">Removes balances, holdings, transactions, and FX you entered. Accounts, income sources, and allocation plan lines stay. You fill the figures again.</p>
       </Card>
+
+      <ConfirmModal
+        open={confirmResetWorkspace}
+        title="Reset Workspace & Re-Run Setup"
+        message="All existing accounts, envelopes, goals, and transactions will be cleared so you can reconfigure your workspace from scratch. Your login credentials remain active."
+        confirmLabel="Reset Workspace"
+        danger
+        busy={busy === "reset-workspace"}
+        onCancel={() => setConfirmResetWorkspace(false)}
+        onConfirm={() => void handleResetWorkspace()}
+      />
 
       {deleteModalOpen && (
         <div

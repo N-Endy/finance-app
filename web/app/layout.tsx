@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Outfit, Syne } from "next/font/google";
 import { PwaRegister } from "@/components/pwa";
+import { CurrencyProvider } from "@/components/currency-context";
 import "./globals.css";
 
 const outfit = Outfit({ subsets: ["latin"], variable: "--font-body" });
@@ -8,7 +9,7 @@ const syne = Syne({ subsets: ["latin"], variable: "--font-display" });
 
 export const metadata: Metadata = {
   title: "Finance OS",
-  description: "Personal financial operating system. Every naira has a job.",
+  description: "Universal personal & solopreneur financial operating system. Every unit of currency has a job.",
   applicationName: "Finance OS",
   appleWebApp: {
     capable: true,
@@ -33,7 +34,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${outfit.variable} ${syne.variable}`}>
       <body className={outfit.className}>
         <PwaRegister />
-        {children}
+        <CurrencyProvider>{children}</CurrencyProvider>
       </body>
     </html>
   );

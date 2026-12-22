@@ -3,29 +3,28 @@ namespace FinanceOS.Domain.Entities;
 public sealed class Owner
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public string DisplayName { get; set; } = "Nnamdi";
+    public string DisplayName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
-    public bool PlanSeeded { get; set; }
     public DateOnly? DateOfBirth { get; set; }
     public int? Age { get; set; }
-    public bool HasMoved { get; set; }
-    public long? OpayMonthlyAllowanceMinor { get; set; }
+    public long? MonthlyDiscretionaryAllowanceMinor { get; set; }
     public int WatchPercent { get; set; } = 70;
     public int WarningPercent { get; set; } = 90;
     public int OverBudgetPercent { get; set; } = 100;
     public int BusinessReinvestPercent { get; set; } = 70;
     public int BusinessPersonalPercent { get; set; } = 30;
-    public string? HomeSavingsLockNote { get; set; }
-    public DateOnly? HomeSavingsLockUntil { get; set; }
-    public Currency BaseCurrency { get; set; } = Currency.Ngn;
+    public decimal TaxReservePercent { get; set; } = 25m;
+    public string TaxSchedule { get; set; } = "Quarterly";
+    public DateOnly? NextTaxDeadline { get; set; }
+    public CurrencyCode BaseCurrency { get; set; } = CurrencyCode.Usd;
     public string? Archetype { get; set; }
-    public bool OnboardingCompleted { get; set; } = true;
+    public bool OnboardingCompleted { get; set; }
     public Guid? ActiveWorkspaceId { get; set; }
 }
 
-public sealed class FinancialAccount
+public sealed class FinancialAccount : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -33,7 +32,7 @@ public sealed class FinancialAccount
     public string Name { get; set; } = string.Empty;
     public string Institution { get; set; } = string.Empty;
     public AccountRole Role { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public string Job { get; set; } = string.Empty;
     public string DoNotPutHere { get; set; } = string.Empty;
     public string WhenToUse { get; set; } = string.Empty;
@@ -50,12 +49,13 @@ public sealed class FinancialAccount
     public List<EnvelopeAssignment> Assignments { get; set; } = [];
 }
 
-public sealed class BalanceSnapshot
+public sealed class BalanceSnapshot : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OwnerId { get; set; }
     public Guid AccountId { get; set; }
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public DateOnly AsOf { get; set; }
     public Provenance Provenance { get; set; }
     public string Source { get; set; } = "manual";
@@ -63,7 +63,7 @@ public sealed class BalanceSnapshot
     public DateTime RecordedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
-public sealed class Envelope
+public sealed class Envelope : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -78,19 +78,20 @@ public sealed class Envelope
     public bool IsActive { get; set; } = true;
 }
 
-public sealed class EnvelopeAssignment
+public sealed class EnvelopeAssignment : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OwnerId { get; set; }
     public Guid AccountId { get; set; }
     public Guid EnvelopeId { get; set; }
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public DateOnly AsOf { get; set; }
     public string? Notes { get; set; }
     public Envelope? Envelope { get; set; }
 }
 
-public sealed class Category
+public sealed class Category : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -104,7 +105,7 @@ public sealed class Category
     public bool IsTransfer { get; set; }
 }
 
-public sealed class LedgerTransaction
+public sealed class LedgerTransaction : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -114,7 +115,7 @@ public sealed class LedgerTransaction
     public Guid? CounterpartyAccountId { get; set; }
     public long AmountMinor { get; set; }
     public long FeeMinor { get; set; }
-    public Currency Currency { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public Guid? CategoryId { get; set; }
     public Guid? EnvelopeId { get; set; }
     public Guid? GoalId { get; set; }
@@ -142,7 +143,7 @@ public sealed class Posting
     public Guid TransactionId { get; set; }
     public Guid AccountId { get; set; }
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public string Role { get; set; } = "movement";
 }
 
@@ -169,7 +170,7 @@ public sealed class AuditLog
     public string Details { get; set; } = string.Empty;
 }
 
-public sealed class ExternalNote
+public sealed class ExternalNote : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -195,6 +196,6 @@ public sealed class HouseholdMember
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid WorkspaceId { get; set; }
     public Guid UserId { get; set; }
-    public string Role { get; set; } = "Partner"; // "Owner", "Partner", "Member"
+    public string Role { get; set; } = "Partner";
     public DateTime JoinedAtUtc { get; set; } = DateTime.UtcNow;
 }

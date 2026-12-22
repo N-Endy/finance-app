@@ -1,24 +1,25 @@
 namespace FinanceOS.Domain.Entities;
 
-public sealed class IncomeSource
+public sealed class IncomeSource : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Slug { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public long ExpectedAmountMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
-    public int ExpectedDayOfMonth { get; set; }
-    public IncomeReliability Reliability { get; set; }
-    public Guid DestinationAccountId { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
+    public int ExpectedDayOfMonth { get; set; } = 1;
+    public IncomeReliability Reliability { get; set; } = IncomeReliability.Reliable;
+    public Guid? DestinationAccountId { get; set; }
     public string Rule { get; set; } = string.Empty;
+    public bool IsActive { get; set; } = true;
 }
 
-public sealed class AllocationPlan
+public sealed class AllocationPlan : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
-    public Guid IncomeSourceId { get; set; }
+    public Guid? IncomeSourceId { get; set; }
     public string Name { get; set; } = string.Empty;
     public bool IsActive { get; set; } = true;
     public List<AllocationLine> Lines { get; set; } = [];
@@ -33,7 +34,8 @@ public sealed class AllocationLine
     public string Name { get; set; } = string.Empty;
     public AllocationKind Kind { get; set; }
     public long? AmountMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public decimal? Percent { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public Guid? EnvelopeId { get; set; }
     public Guid? DestinationAccountId { get; set; }
     public Guid? GoalId { get; set; }
@@ -42,17 +44,18 @@ public sealed class AllocationLine
     public Envelope? Envelope { get; set; }
 }
 
-public sealed class FamilyRecipient
+public sealed class FamilyRecipient : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string Purpose { get; set; } = string.Empty;
     public long? RecurringAmountMinor { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public bool IsRecurring { get; set; }
 }
 
-public sealed class FamilySupport
+public sealed class FamilySupport : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -60,13 +63,13 @@ public sealed class FamilySupport
     public Guid? TransactionId { get; set; }
     public DateOnly Date { get; set; }
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public FamilySupportKind Kind { get; set; }
     public string Purpose { get; set; } = string.Empty;
     public FamilyRecipient? Recipient { get; set; }
 }
 
-public sealed class Goal
+public sealed class Goal : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -74,17 +77,16 @@ public sealed class Goal
     public string Name { get; set; } = string.Empty;
     public GoalKind Kind { get; set; }
     public long TargetMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public long MonthlyContributionMinor { get; set; }
     public DateOnly? Deadline { get; set; }
     public Guid? FundingAccountId { get; set; }
     public string Rule { get; set; } = string.Empty;
     public bool IsAspiration { get; set; }
     public bool IsActive { get; set; } = true;
-    public bool ConvertedFromHousing { get; set; }
 }
 
-public sealed class Holding
+public sealed class Holding : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -92,11 +94,11 @@ public sealed class Holding
     public string Name { get; set; } = string.Empty;
     public Guid? AccountId { get; set; }
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; }
-    public Provenance Provenance { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
+    public Provenance Provenance { get; set; } = Provenance.Confirmed;
     public DateOnly AsOf { get; set; }
     public long MonthlyContributionMinor { get; set; }
-    public string Liquidity { get; set; } = string.Empty;
+    public string Liquidity { get; set; } = "Liquid";
     public string Purpose { get; set; } = string.Empty;
     public string StatusNote { get; set; } = string.Empty;
     public bool IncludeInNetWorth { get; set; } = true;
@@ -108,25 +110,25 @@ public sealed class Holding
     public string? Symbol { get; set; }
 }
 
-public sealed class ExchangeRate
+public sealed class ExchangeRate : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
-    public Currency From { get; set; }
-    public Currency To { get; set; }
+    public CurrencyCode From { get; set; } = CurrencyCode.Usd;
+    public CurrencyCode To { get; set; } = CurrencyCode.Usd;
     public decimal Rate { get; set; }
     public DateOnly AsOf { get; set; }
     public string Source { get; set; } = "manual";
     public DateTime RecordedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
-public sealed class Subscription
+public sealed class Subscription : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Name { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public SubscriptionFrequency Frequency { get; set; }
     public Guid PaymentAccountId { get; set; }
     public DateOnly NextBillingDate { get; set; }
@@ -135,34 +137,35 @@ public sealed class Subscription
     public bool IsActive { get; set; } = true;
 }
 
-public sealed class RecurringItem
+public sealed class RecurringItem : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Name { get; set; } = string.Empty;
     public int DayOfMonth { get; set; }
     public long? AmountMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public Guid? AccountId { get; set; }
     public Guid? EnvelopeId { get; set; }
-    public string Kind { get; set; } = "transfer";
+    public string Kind { get; set; } = "bill";
     public bool IsActive { get; set; } = true;
 }
 
-public sealed class Business
+public sealed class Business : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Slug { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public int ReinvestPercent { get; set; } = 70;
     public int PersonalPercent { get; set; } = 30;
     public bool IsActive { get; set; } = true;
     public string? BaselineCostsJson { get; set; }
 }
 
-public sealed class Liability
+public sealed class Liability : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -171,7 +174,7 @@ public sealed class Liability
     public string Lender { get; set; } = string.Empty;
     public long PrincipalMinor { get; set; }
     public long BalanceMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public decimal InterestRatePercent { get; set; }
     public long MonthlyPaymentMinor { get; set; }
     public DateOnly? DueDate { get; set; }
@@ -181,14 +184,14 @@ public sealed class Liability
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
-public sealed class CounterpartyLoan
+public sealed class CounterpartyLoan : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string BorrowerName { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
     public long BalanceRemainingMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public DateOnly LentDate { get; set; }
     public DateOnly? ExpectedRepaymentDate { get; set; }
     public string Status { get; set; } = "Active";
@@ -197,7 +200,7 @@ public sealed class CounterpartyLoan
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
-public sealed class FinancialRule
+public sealed class FinancialRule : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -208,7 +211,7 @@ public sealed class FinancialRule
     public bool IsActive { get; set; } = true;
 }
 
-public sealed class RuleViolation
+public sealed class RuleViolation : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -219,7 +222,7 @@ public sealed class RuleViolation
     public bool IsOpen { get; set; } = true;
 }
 
-public sealed class FinancialAction
+public sealed class FinancialAction : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -232,12 +235,12 @@ public sealed class FinancialAction
     public DateTime? ResolvedAtUtc { get; set; }
 }
 
-public sealed class PensionAccount
+public sealed class PensionAccount : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public long? CurrentBalanceMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public long? EmployeeContributionMinor { get; set; }
     public long? EmployerContributionMinor { get; set; }
     public decimal? AssumedReturn { get; set; }
@@ -245,7 +248,7 @@ public sealed class PensionAccount
     public Provenance Provenance { get; set; } = Provenance.Unknown;
 }
 
-public sealed class RetirementAssumption
+public sealed class RetirementAssumption : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
@@ -261,30 +264,29 @@ public sealed class RetirementAssumption
     public bool InvestmentsConfirmed { get; set; }
 }
 
-public sealed class ActualCharge
+public sealed class ActualCharge : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Key { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public DateOnly AsOf { get; set; }
 }
 
-public sealed class FixedAsset
+public sealed class FixedAsset : ITenantEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OwnerId { get; set; }
     public string Name { get; set; } = string.Empty;
-    public string Category { get; set; } = string.Empty; // Gadget, Equipment, Vehicle, Property
+    public string Category { get; set; } = string.Empty;
     public long PurchasePriceMinor { get; set; }
     public long CurrentValuationMinor { get; set; }
-    public Currency Currency { get; set; } = Currency.Ngn;
+    public CurrencyCode Currency { get; set; } = CurrencyCode.Usd;
     public DateOnly PurchaseDate { get; set; }
     public int UsefulLifeMonths { get; set; } = 36;
-    public long SalvageValueMinor { get; set; } = 0;
+    public long SalvageValueMinor { get; set; }
     public string? Notes { get; set; }
     public bool IncludeInNetWorth { get; set; } = true;
     public bool IsActive { get; set; } = true;
 }
-

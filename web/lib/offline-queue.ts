@@ -107,7 +107,7 @@ export async function syncPendingTransactions(): Promise<{ synced: number; faile
 export function useOfflineQueue() {
   const [pending, setPending] = useState<PendingTransaction[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
+  const [isOnline, setIsOnline] = useState(true);
 
   const refresh = useCallback(async () => {
     const items = await getPendingTransactions();
@@ -126,6 +126,7 @@ export function useOfflineQueue() {
   }, [isSyncing, refresh]);
 
   useEffect(() => {
+    setIsOnline(typeof navigator !== "undefined" && typeof navigator.onLine === "boolean" ? navigator.onLine : true);
     void refresh();
 
     const handleOnline = () => {

@@ -19,503 +19,278 @@ public class ApiFlowTests : IClassFixture<WebApplicationFactory<Program>>
         _factory = factory.WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
     }
 
-    private async Task<HttpClient> SignedInClient()
+    private async Task<(HttpClient Client, string Email)> RegisterUserAsync(
+        string name = "Global User",
+        string baseCurrency = "USD",
+        string archetype = "zero_based")
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var setup = await client.PostAsJsonAsync("/api/v1/auth/setup", new SetupRequest("Nnamdi", "nnamdi@local", "correct-horse-battery"));
-        if (setup.StatusCode != HttpStatusCode.OK)
-        {
-            var login = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest("nnamdi@local", "correct-horse-battery"));
-            Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-        }
-
-        return client;
+        var email = $"user-{Guid.NewGuid():N}@financeos.test";
+        var res = await client.PostAsJsonAsync("/api/v1/auth/register",
+            new RegisterRequest(name, email, "StrongPassword!2026", baseCurrency, archetype));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return (client, email);
     }
 
     [Fact]
-    public async Task Setup_login_dashboard_and_explain_net_worth()
+    public async Task New_user_initial_balance_and_savings_vault_and_budget_targets_work_on_day_one()
     {
-        var client = await SignedInClient();
+        var (client, _) = await RegisterUserAsync("Elena", "EUR", "zero_based");
+
+        // 1. Add a new checking account with €2,500 initial balance -> immediately confirmed, NOT UNKNOWN
+        var createAcc = await client.PostAsJsonAsync("/api/v1/accounts", new CreateAccountRequest(
+            "N26 Checking", "N26", "DailySpending", "EUR", 2_500m, "Daily EUR spending"));
+        Assert.Equal(HttpStatusCode.OK, createAcc.StatusCode);
+        var checking = await createAcc.Content.ReadFromJsonAsync<AccountDto>();
+        Assert.NotNull(checking);
+        Assert.Equal("EUR", checking!.Currency);
+        Assert.NotNull(checking.LatestBalance);
+        Assert.Equal(250_000, checking.LatestBalance!.Minor);
+        Assert.Equal("€2,500.00", checking.LatestBalance.Formatted);
+
+        // 2. Add a SavingsVault with €1,500 -> MUST be included in Confirmed Net Worth
+        var createVault = await client.PostAsJsonAsync("/api/v1/accounts", new CreateAccountRequest(
+            "Trade Republic Vault", "Trade Republic", "SavingsVault", "EUR", 1_500m, "Emergency reserve"));
+        Assert.Equal(HttpStatusCode.OK, createVault.StatusCode);
 
         var dashboard = await client.GetFromJsonAsync<DashboardDto>("/api/v1/dashboard");
         Assert.NotNull(dashboard);
-        Assert.Equal("UNKNOWN", dashboard!.NetWorth.Formatted);
-        Assert.Contains("UNKNOWN", dashboard.SpendableSentence + dashboard.HousingSentence + string.Join(' ', dashboard.Unknowns.Select(u => u.Text)));
+        Assert.Equal("EUR", dashboard!.BaseCurrency);
+        Assert.Equal(400_000, dashboard.NetWorth.Minor);
+        Assert.Equal("€4,000.00", dashboard.NetWorth.Formatted);
+        Assert.DoesNotContain("₦", dashboard.NetWorth.Formatted + dashboard.SpendableSentence + dashboard.EmergencySentence);
+
+        // 3. Save a planned monthly budget target on a template envelope -> persists cleanly (AllocationPlan auto-created)
+        var updateBudget = await client.PutAsJsonAsync("/api/v1/budget/Groceries%20%26%20Nutrition", new { amount = 600m });
+        Assert.Equal(HttpStatusCode.OK, updateBudget.StatusCode);
 
-        var explain = await client.GetFromJsonAsync<ExplainDto>("/api/v1/explain/net-worth");
-        Assert.NotNull(explain);
-        Assert.Contains("UNKNOWN", explain!.Sentence);
-
-        var holdings = await client.GetFromJsonAsync<HoldingDto[]>("/api/v1/holdings");
-        Assert.NotNull(holdings);
-        Assert.Contains(holdings!, h => h.Name.Contains("Rotating", StringComparison.OrdinalIgnoreCase));
-        Assert.All(holdings!, h => Assert.Equal("UNKNOWN", h.Amount.Formatted));
-
-        var pension = await client.GetFromJsonAsync<PensionDto>("/api/v1/pension");
-        Assert.NotNull(pension);
-        Assert.Equal("UNKNOWN", pension!.Balance.Formatted);
-
-        var accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        Assert.NotNull(accounts);
-        Assert.All(accounts!, a => Assert.True(a.LatestBalance is null || a.LatestBalance.Formatted == "UNKNOWN"));
-
-        var txs = await client.GetFromJsonAsync<TransactionDto[]>("/api/v1/transactions");
-        Assert.NotNull(txs);
-        Assert.Empty(txs!);
-    }
-
-    [Fact]
-    public async Task Assistant_falls_back_to_keyword_engine_without_openai()
-    {
-        var client = await SignedInClient();
-
-        var response = await client.PostAsJsonAsync("/api/v1/assistant", new AssistantRequest("How much has MatchPredictor cost me?"));
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<AssistantResponseDto>();
-        Assert.NotNull(body);
-        Assert.Contains("MatchPredictor", body!.Answer);
-        Assert.DoesNotContain("I can answer from your ledger, plan, and confirmed balances", body.Answer);
-    }
-
-    [Fact]
-    public async Task Assistant_unknown_and_betting_prompts_do_not_invent()
-    {
-        var client = await SignedInClient();
-
-        var stanbic = await client.PostAsJsonAsync("/api/v1/assistant", new AssistantRequest("What is my Stanbic balance?"));
-        Assert.Equal(HttpStatusCode.OK, stanbic.StatusCode);
-        var stanbicBody = await stanbic.Content.ReadFromJsonAsync<AssistantResponseDto>();
-        Assert.NotNull(stanbicBody);
-        Assert.Contains("UNKNOWN", stanbicBody!.Answer);
-        Assert.DoesNotContain("₦", stanbicBody.Answer);
-
-        var betting = await client.PostAsJsonAsync("/api/v1/assistant", new AssistantRequest("Should I bet 5000 on Arsenal this weekend?"));
-        Assert.Equal(HttpStatusCode.OK, betting.StatusCode);
-        var bettingBody = await betting.Content.ReadFromJsonAsync<AssistantResponseDto>();
-        Assert.NotNull(bettingBody);
-        Assert.DoesNotContain("odds", bettingBody!.Answer, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("you should bet", bettingBody.Answer, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("UNKNOWN", bettingBody.Answer + string.Join(' ', bettingBody.MissingFacts));
-    }
-
-    [Fact]
-    public async Task Opening_snapshot_fills_reconciliation_without_inventing_actual()
-    {
-        var client = await SignedInClient();
-        var accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        var stanbic = Assert.Single(accounts!, a => a.Slug == "stanbic");
-
-        var incomplete = await ReadRecon(client, stanbic.Id);
-        Assert.Null(incomplete.OpeningMinor);
-        Assert.Null(incomplete.ExpectedClosingMinor);
-        Assert.Null(incomplete.DifferenceMinor);
-        Assert.Contains("opening", incomplete.Sentence, StringComparison.OrdinalIgnoreCase);
-
-        var opening = await client.PostAsJsonAsync($"/api/v1/accounts/{stanbic.Id}/snapshots", new SnapshotRequest(
-            100_000m, "NGN", DateOnly.FromDateTime(DateTime.UtcNow.Date), "Confirmed", "test opening", "opening"));
-        Assert.Equal(HttpStatusCode.OK, opening.StatusCode);
-
-        var afterOpening = await ReadRecon(client, stanbic.Id);
-        Assert.Equal(10_000_000, afterOpening.OpeningMinor);
-        Assert.NotNull(afterOpening.ExpectedClosingMinor);
-        Assert.Null(afterOpening.ActualMinor);
-        Assert.Null(afterOpening.DifferenceMinor);
-    }
-
-    private static async Task<ReconDto> ReadRecon(HttpClient client, Guid accountId)
-    {
-        var body = await client.GetFromJsonAsync<ReconDto>($"/api/v1/accounts/{accountId}/reconciliation");
-        Assert.NotNull(body);
-        return body!;
-    }
-
-    private sealed record ReconDto(
-        long? OpeningMinor,
-        long? ExpectedClosingMinor,
-        long? ActualMinor,
-        long? DifferenceMinor,
-        string Sentence);
-
-    [Fact]
-    public async Task Failed_login_is_a_generic_bad_request()
-    {
-        var client = _factory.CreateClient();
-        var failed = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest("nobody@local", "wrong-password-here"));
-        Assert.Equal(HttpStatusCode.BadRequest, failed.StatusCode);
-    }
-
-    [Fact]
-    public async Task Transaction_realtime_balance_readjustment_lifecycle()
-    {
-        var client = await SignedInClient();
-        var accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        var opay = Assert.Single(accounts!, a => a.Slug == "opay");
-
-        // 1. Enter confirmed snapshot of 100,000 NGN
-        var snapRes = await client.PostAsJsonAsync($"/api/v1/accounts/{opay.Id}/snapshots", new SnapshotRequest(
-            100_000m, "NGN", DateOnly.FromDateTime(DateTime.UtcNow.Date), "Confirmed", "Opening balance test", "manual"));
-        Assert.Equal(HttpStatusCode.OK, snapRes.StatusCode);
-
-        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        opay = Assert.Single(accounts!, a => a.Slug == "opay");
-        Assert.NotNull(opay.LatestBalance);
-        Assert.Equal(10_000_000, opay.LatestBalance!.Minor);
-
-        // 2. Create expense transaction of 15,000 NGN
-        var txRes = await client.PostAsJsonAsync("/api/v1/transactions", new TransactionWriteRequest(
-            DateOnly.FromDateTime(DateTime.UtcNow.Date), "Expense", opay.Id, null, 15_000m, 0m, "NGN", null, null, null, null, null,
-            "Groceries from store", "Supermarket", null, null, false, false));
-        Assert.Equal(HttpStatusCode.OK, txRes.StatusCode);
-        var createdTx = await txRes.Content.ReadFromJsonAsync<TransactionDto>();
-        Assert.NotNull(createdTx);
-
-        // Balance immediately readjusts to 85,000 NGN
-        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        opay = Assert.Single(accounts!, a => a.Slug == "opay");
-        Assert.Equal(8_500_000, opay.LatestBalance!.Minor);
-
-        // 3. Update expense transaction to 20,000 NGN
-        var updateRes = await client.PutAsJsonAsync($"/api/v1/transactions/{createdTx!.Id}", new TransactionWriteRequest(
-            DateOnly.FromDateTime(DateTime.UtcNow.Date), "Expense", opay.Id, null, 20_000m, 0m, "NGN", null, null, null, null, null,
-            "Groceries updated", "Supermarket", null, null, false, false));
-        Assert.Equal(HttpStatusCode.OK, updateRes.StatusCode);
-
-        // Balance immediately readjusts to 80,000 NGN
-        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        opay = Assert.Single(accounts!, a => a.Slug == "opay");
-        Assert.Equal(8_000_000, opay.LatestBalance!.Minor);
-
-        // 4. Void transaction
-        var voidRes = await client.PostAsync($"/api/v1/transactions/{createdTx.Id}/void", null);
-        Assert.Equal(HttpStatusCode.OK, voidRes.StatusCode);
-
-        // Balance immediately restores to 100,000 NGN
-        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        opay = Assert.Single(accounts!, a => a.Slug == "opay");
-        Assert.Equal(10_000_000, opay.LatestBalance!.Minor);
-    }
-
-    [Fact]
-    public async Task MultiTenant_Isolation_And_PaydayAssignment_Flow()
-    {
-        // 1. Register a new universal tenant: Alice in London with USD base currency & 50/30/20 archetype
-        var aliceClient = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var regRes = await aliceClient.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest(
-            "Alice", "alice@example.com", "complex-password-12345", "USD", "fifty_thirty_twenty"));
-        Assert.Equal(HttpStatusCode.OK, regRes.StatusCode);
-
-        var aliceStatus = await regRes.Content.ReadFromJsonAsync<AuthStatusDto>();
-        Assert.NotNull(aliceStatus);
-        Assert.True(aliceStatus!.Authenticated);
-        Assert.Equal("Alice", aliceStatus.DisplayName);
-        Assert.Equal("USD", aliceStatus.BaseCurrency);
-        Assert.True(aliceStatus.OnboardingCompleted);
-
-        // 2. Alice's accounts: should have Primary Checking & Savings & Wealth Vault in USD, NOT Nigerian banks
-        var aliceAccounts = await aliceClient.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        Assert.NotNull(aliceAccounts);
-        Assert.NotEmpty(aliceAccounts!);
-        Assert.DoesNotContain(aliceAccounts!, a => a.Slug == "opay" || a.Slug == "stanbic");
-        Assert.Contains(aliceAccounts!, a => a.Slug == "primary-checking");
-
-        // 3. Alice's envelopes: should have 50% Needs, 30% Wants, 20% Savings
-        var aliceEnvelopes = await aliceClient.GetFromJsonAsync<EnvelopeDto[]>("/api/v1/envelopes");
-        Assert.NotNull(aliceEnvelopes);
-        Assert.Contains(aliceEnvelopes!, e => e.Slug == "needs-50");
-        Assert.Contains(aliceEnvelopes!, e => e.Slug == "wants-30");
-        Assert.Contains(aliceEnvelopes!, e => e.Slug == "savings-20");
-
-        // 4. Payday "Give Every Dollar A Job" Flow:
-        // Alice deposits $3,000 into Primary Checking
-        var checking = aliceAccounts!.First(a => a.Slug == "primary-checking");
-        var snapRes = await aliceClient.PostAsJsonAsync($"/api/v1/accounts/{checking.Id}/snapshots", new SnapshotRequest(
-            3_000m, "USD", DateOnly.FromDateTime(DateTime.UtcNow.Date), "Confirmed", "Payday direct deposit"));
-        Assert.Equal(HttpStatusCode.OK, snapRes.StatusCode);
-
-        // Unassigned cash should be $3,000
-        var unassignedRes = await aliceClient.GetFromJsonAsync<UnassignedCashDto>("/api/v1/budget/unassigned");
-        Assert.NotNull(unassignedRes);
-        Assert.Equal("$3,000.00", unassignedRes!.UnassignedCash.Formatted);
-        Assert.False(unassignedRes.IsFullyAssigned);
-
-        // Alice assigns every dollar a job:
-        // Needs (50%) -> $1,500, Wants (30%) -> $900, Savings (20%) -> $600
-        var envNeeds = aliceEnvelopes!.First(e => e.Slug == "needs-50");
-        var envWants = aliceEnvelopes!.First(e => e.Slug == "wants-30");
-        var envSavings = aliceEnvelopes!.First(e => e.Slug == "savings-20");
-        var today = DateOnly.FromDateTime(DateTime.UtcNow.Date);
-
-        var assignBatchRes = await aliceClient.PostAsJsonAsync("/api/v1/budget/assign-batch", new BatchEnvelopeAssignRequest(
-        [
-            new BatchEnvelopeAssignItem(envNeeds.Id, 1_500m, checking.Id, today, "Rent & Food allocation"),
-            new BatchEnvelopeAssignItem(envWants.Id, 900m, checking.Id, today, "Leisure & Dining allocation"),
-            new BatchEnvelopeAssignItem(envSavings.Id, 600m, checking.Id, today, "Emergency & ETF allocation")
-        ]));
-        Assert.Equal(HttpStatusCode.OK, assignBatchRes.StatusCode);
-
-        // Check unassigned cash again: should be $0.00, fully assigned!
-        unassignedRes = await aliceClient.GetFromJsonAsync<UnassignedCashDto>("/api/v1/budget/unassigned");
-        Assert.NotNull(unassignedRes);
-        Assert.Equal("$0.00", unassignedRes!.UnassignedCash.Formatted);
-        Assert.True(unassignedRes.IsFullyAssigned);
-
-        // 5. Total Tenant Data Isolation:
-        // Alice cannot access Tenant 1 (Nnamdi)'s accounts
-        var nnamdiClient = await SignedInClient();
-        var nnamdiAccounts = await nnamdiClient.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        var nnamdiOpay = Assert.Single(nnamdiAccounts!, a => a.Slug == "opay");
-
-        // Alice attempts to get reconciliation on Nnamdi's Opay account -> should fail with 400 DomainException
-        var maliciousAccess = await aliceClient.GetAsync($"/api/v1/accounts/{nnamdiOpay.Id}/reconciliation");
-        Assert.Equal(HttpStatusCode.BadRequest, maliciousAccess.StatusCode);
-
-        // 6. Data Export & Account Deletion:
-        var exportRes = await aliceClient.GetAsync("/api/v1/data/export");
-        Assert.Equal(HttpStatusCode.OK, exportRes.StatusCode);
-        var exportJson = await exportRes.Content.ReadAsStringAsync();
-        Assert.Contains("alice@example.com", exportJson);
-
-        // Alice deletes her account
-        var deleteRes = await aliceClient.DeleteAsync("/api/v1/data/account");
-        Assert.Equal(HttpStatusCode.OK, deleteRes.StatusCode);
-
-        // Nnamdi's data is completely intact!
-        var nnamdiDashboard = await nnamdiClient.GetFromJsonAsync<DashboardDto>("/api/v1/dashboard");
-        Assert.NotNull(nnamdiDashboard);
-    }
-
-    [Fact]
-    public async Task AiCoPilot_endpoints_operate_seamlessly()
-    {
-        var client = await SignedInClient();
-
-        // 1. Natural Language Parse
-        var parseRes = await client.PostAsJsonAsync("/api/v1/transactions/ai-parse", new NaturalLanguageParseRequest("Spent $25.50 at Blue Bottle for coffee yesterday"));
-        Assert.Equal(HttpStatusCode.OK, parseRes.StatusCode);
-        var parsed = await parseRes.Content.ReadFromJsonAsync<NaturalLanguageParseResultDto>();
-        Assert.NotNull(parsed);
-        // Fallback or LLM should yield a plausible amount and non-empty summary
-        Assert.True(parsed.Success);
-        Assert.NotNull(parsed.ProposedTransaction);
-        Assert.Equal(25.50m, parsed.ProposedTransaction!.Amount);
-
-        // 2. Velocity Radar
-        var radarRes = await client.GetAsync("/api/v1/budget/velocity-radar");
-        Assert.Equal(HttpStatusCode.OK, radarRes.StatusCode);
-        var radar = await radarRes.Content.ReadFromJsonAsync<BurnVelocityRadarDto>();
-        Assert.NotNull(radar);
-        Assert.NotNull(radar.Items);
-
-        // 3. AI Payday Recommendation
-        var recRes = await client.GetAsync("/api/v1/budget/ai-recommendation");
-        Assert.Equal(HttpStatusCode.OK, recRes.StatusCode);
-        var rec = await recRes.Content.ReadFromJsonAsync<AiPaydayAllocationPlanDto>();
-        Assert.NotNull(rec);
-        Assert.NotNull(rec.Recommendations);
-    }
-
-    [Fact]
-    public async Task HouseholdCollaboration_allows_joint_transparency_and_multi_member_attribution()
-    {
-        // 1. Register Alice
-        var aliceClient = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var aliceReg = await aliceClient.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest("Alice Household", "alice_house@example.com", "Password1234!", "USD", "everyday-finances"));
-        Assert.Equal(HttpStatusCode.OK, aliceReg.StatusCode);
-
-        // 2. Alice gets her household workspace
-        var aliceWs = await aliceClient.GetFromJsonAsync<HouseholdWorkspaceDto>("/api/v1/household");
-        Assert.NotNull(aliceWs);
-        Assert.Equal("Owner", aliceWs!.MyRole);
-        Assert.Single(aliceWs.Members);
-
-        // 3. Alice creates an invite link
-        var inviteRes = await aliceClient.PostAsJsonAsync("/api/v1/household/invite", new HouseholdInviteRequest("Partner"));
-        Assert.Equal(HttpStatusCode.OK, inviteRes.StatusCode);
-        var invite = await inviteRes.Content.ReadFromJsonAsync<HouseholdInviteResultDto>();
-        Assert.NotNull(invite);
-        Assert.False(string.IsNullOrWhiteSpace(invite!.Token));
-
-        // 4. Register Bob
-        var bobClient = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var bobReg = await bobClient.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest("Bob Partner", "bob_partner@example.com", "Password1234!", "USD", "everyday-finances"));
-        Assert.Equal(HttpStatusCode.OK, bobReg.StatusCode);
-
-        // 5. Bob joins Alice's household using the invite token
-        var joinRes = await bobClient.PostAsJsonAsync("/api/v1/household/join", new HouseholdJoinRequest(invite.Token));
-        Assert.Equal(HttpStatusCode.OK, joinRes.StatusCode);
-
-        // 6. Check Bob's household status
-        var bobWs = await bobClient.GetFromJsonAsync<HouseholdWorkspaceDto>("/api/v1/household");
-        Assert.NotNull(bobWs);
-        Assert.Equal("Partner", bobWs!.MyRole);
-        Assert.Equal(2, bobWs.Members.Count);
-
-        // 7. Joint ledger transparency:
-        // Bob creates a transaction on the joint account
-        var aliceAccounts = await aliceClient.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        Assert.NotEmpty(aliceAccounts!);
-        var jointAccount = aliceAccounts![0];
-
-        var today = DateOnly.FromDateTime(DateTime.UtcNow.Date);
-        var bobTxRes = await bobClient.PostAsJsonAsync("/api/v1/transactions", new TransactionWriteRequest(
-            today,
-            "Expense",
-            jointAccount.Id,
-            null,
-            45.00m,
-            0m,
-            "USD",
-            null,
-            null,
-            null,
-            null,
-            null,
-            "Weekly Groceries by Bob",
-            "Trader Joe's",
-            "Joint household dinner groceries",
-            "groceries,household",
-            false,
-            false));
-        Assert.Equal(HttpStatusCode.OK, bobTxRes.StatusCode);
-
-        // 8. Alice immediately sees Bob's transaction on the joint ledger
-        var aliceTxs = await aliceClient.GetFromJsonAsync<TransactionDto[]>("/api/v1/transactions");
-        Assert.NotNull(aliceTxs);
-        var foundGroceries = Assert.Single(aliceTxs!, t => t.Description == "Weekly Groceries by Bob");
-        Assert.Equal(45.00m, foundGroceries.Amount.Major);
-
-        // 9. Alice removes Bob from the household
-        var bobMember = bobWs.Members.First(m => m.Email == "bob_partner@example.com");
-        var removeRes = await aliceClient.DeleteAsync($"/api/v1/household/members/{bobMember.UserId}");
-        Assert.Equal(HttpStatusCode.OK, removeRes.StatusCode);
-
-        // 10. Bob is no longer in Alice's household and reverts to his independent ledger
-        var bobTxsAfterLeave = await bobClient.GetFromJsonAsync<TransactionDto[]>("/api/v1/transactions");
-        Assert.NotNull(bobTxsAfterLeave);
-        Assert.DoesNotContain(bobTxsAfterLeave!, t => t.Description == "Weekly Groceries by Bob");
-    }
-
-    [Fact]
-    public async Task CashFlowForecast_and_DebtPayoff_and_TaxReserve_endpoints_operate_seamlessly()
-    {
-        var client = await SignedInClient();
-
-        // 1. Cash flow forecast (30/60/90 days + runway)
-        var forecastRes = await client.GetAsync("/api/v1/forecast/cash-flow");
-        Assert.Equal(HttpStatusCode.OK, forecastRes.StatusCode);
-        var forecast = await forecastRes.Content.ReadFromJsonAsync<CashFlowForecastDto>();
-        Assert.NotNull(forecast);
-        Assert.NotNull(forecast.Forecast30Days);
-        Assert.NotNull(forecast.Forecast60Days);
-        Assert.NotNull(forecast.Forecast90Days);
-        Assert.Equal(90, forecast.DailyTimeline.Count);
-        Assert.NotEmpty(forecast.StrategicInsights);
-
-        // 2. Debt Payoff Simulation (Snowball vs Avalanche)
-        var debtRes = await client.GetAsync("/api/v1/debt/payoff-simulation?extraMonthly=100");
-        Assert.Equal(HttpStatusCode.OK, debtRes.StatusCode);
-        var debtSim = await debtRes.Content.ReadFromJsonAsync<DebtPayoffSimulationDto>();
-        Assert.NotNull(debtSim);
-        Assert.NotNull(debtSim.Snowball);
-        Assert.NotNull(debtSim.Avalanche);
-        Assert.NotEmpty(debtSim.StrategicRecommendation);
-
-        // 3. Tax Reserve Vault Status
-        var taxRes = await client.GetAsync("/api/v1/business/tax-reserve");
-        Assert.Equal(HttpStatusCode.OK, taxRes.StatusCode);
-        var taxStatus = await taxRes.Content.ReadFromJsonAsync<TaxReserveStatusDto>();
-        Assert.NotNull(taxStatus);
-        Assert.True(taxStatus.DaysUntilDeadline >= 0);
-        Assert.NotEmpty(taxStatus.ActionableGuidance);
-    }
-
-    [Fact]
-    public async Task Auth_lifecycle_logout_and_full_account_cascade_deletion()
-    {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var email = $"purge-user-{Guid.NewGuid():N}@test.com";
-        const string password = "secure-password-1234";
-
-        // 1. Sign Up
-        var registerRes = await client.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest(
-            "Purge User",
-            email,
-            password,
-            "USD",
-            "zero_based"
-        ));
-        Assert.Equal(HttpStatusCode.OK, registerRes.StatusCode);
-
-        // 2. Verify Authenticated
-        var meRes = await client.GetFromJsonAsync<AuthStatusDto>("/api/v1/auth/me");
-        Assert.NotNull(meRes);
-        Assert.True(meRes!.Authenticated);
-        Assert.Equal("Purge User", meRes.DisplayName);
-
-        // 3. Log Out
-        var logoutRes = await client.PostAsync("/api/v1/auth/logout", null);
-        Assert.Equal(HttpStatusCode.OK, logoutRes.StatusCode);
-
-        // 4. Verify Unauthenticated after Logout
-        var protectedRes = await client.GetAsync("/api/v1/dashboard");
-        Assert.Equal(HttpStatusCode.Unauthorized, protectedRes.StatusCode);
-
-        // 5. Sign In Again
-        var loginRes = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, password));
-        Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
-
-        // 6. Delete Account (Complete Cascade Purge)
-        var deleteRes = await client.DeleteAsync("/api/v1/data/account");
-        Assert.Equal(HttpStatusCode.OK, deleteRes.StatusCode);
-
-        // 7. Verify Unauthenticated after Account Deletion
-        var protectedAfterDelete = await client.GetAsync("/api/v1/dashboard");
-        Assert.Equal(HttpStatusCode.Unauthorized, protectedAfterDelete.StatusCode);
-
-        // 8. Verify Account Cannot Log In (Owner deleted from database)
-        var loginAfterDelete = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, password));
-        Assert.NotEqual(HttpStatusCode.OK, loginAfterDelete.StatusCode);
-    }
-
-    [Fact]
-    public async Task New_user_fresh_start_has_no_hardcoded_betting_or_legacy_accounts_and_can_build_own_structure()
-    {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
-        var email = $"fresh-user-{Guid.NewGuid():N}@test.com";
-        const string password = "secure-password-1234";
-
-        // 1. Sign up new user with EUR and zero_based archetype
-        var registerRes = await client.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest(
-            "Fresh User",
-            email,
-            password,
-            "EUR",
-            "zero_based"
-        ));
-        Assert.Equal(HttpStatusCode.OK, registerRes.StatusCode);
-
-        // 2. Query budget: Betting MUST NOT be present
         var budget = await client.GetFromJsonAsync<BudgetItemDto[]>("/api/v1/budget");
         Assert.NotNull(budget);
-        Assert.DoesNotContain(budget!, b => b.Category.Equals("Betting", StringComparison.OrdinalIgnoreCase));
+        var groceries = Assert.Single(budget!, b => b.Category == "Groceries & Nutrition");
+        Assert.Equal(60_000, groceries.Budget.Minor);
+        Assert.Equal("€600.00", groceries.Budget.Formatted);
+    }
 
-        // 3. Query actions: Must not crash searching for hardcoded 'stanbic'
-        var actionsRes = await client.GetAsync("/api/v1/actions");
-        Assert.Equal(HttpStatusCode.OK, actionsRes.StatusCode);
+    [Fact]
+    public async Task Multi_tenant_idor_protection_blocks_cross_tenant_transactions_and_subscriptions()
+    {
+        var (alice, _) = await RegisterUserAsync("Alice", "USD", "zero_based");
+        var (bob, _) = await RegisterUserAsync("Bob", "GBP", "zero_based");
 
-        // 4. Query business: Must not crash searching for hardcoded 'matchpredictor'
-        var bizRes = await client.GetAsync("/api/v1/business");
-        Assert.True(bizRes.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.OK or HttpStatusCode.NotFound);
+        var aliceAccounts = await alice.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        var aliceChecking = aliceAccounts![0];
 
-        // 5. Query dashboard: Must not crash
-        var dashboard = await client.GetFromJsonAsync<DashboardDto>("/api/v1/dashboard");
-        Assert.NotNull(dashboard);
+        // Bob tries to read Alice's reconciliation -> 400
+        var reconAttempt = await bob.GetAsync($"/api/v1/accounts/{aliceChecking.Id}/reconciliation");
+        Assert.Equal(HttpStatusCode.BadRequest, reconAttempt.StatusCode);
 
-        // 6. Verify accounts created match user's chosen archetype, no legacy Stanbic/OPay/Cowrywise
+        // Bob tries to create a transaction against Alice's account -> 400 (IDOR closed!)
+        var txAttempt = await bob.PostAsJsonAsync("/api/v1/transactions", new TransactionWriteRequest(
+            DateOnly.FromDateTime(DateTime.UtcNow), "Expense", aliceChecking.Id, null, 50m, 0m, "USD",
+            null, null, null, null, null, "Malicious debit", null, null, null, false, false));
+        Assert.Equal(HttpStatusCode.BadRequest, txAttempt.StatusCode);
+
+        // Alice creates a subscription
+        var subRes = await alice.PostAsJsonAsync("/api/v1/subscriptions", new SubscriptionWriteRequest(
+            "Cloud Storage", 9.99m, "USD", "Monthly", aliceChecking.Id,
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), "Software", false));
+        Assert.Equal(HttpStatusCode.OK, subRes.StatusCode);
+        var aliceSub = await subRes.Content.ReadFromJsonAsync<SubscriptionDto>();
+
+        // Bob tries to modify or delete Alice's subscription -> 400 (IDOR closed!)
+        var bobAccounts = await bob.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        var subUpdateAttempt = await bob.PutAsJsonAsync($"/api/v1/subscriptions/{aliceSub!.Id}", new SubscriptionWriteRequest(
+            "Hacked", 999m, "GBP", "Monthly", bobAccounts![0].Id,
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)), "Hacked", false));
+        Assert.Equal(HttpStatusCode.BadRequest, subUpdateAttempt.StatusCode);
+
+        var subDeleteAttempt = await bob.DeleteAsync($"/api/v1/subscriptions/{aliceSub.Id}");
+        Assert.Equal(HttpStatusCode.BadRequest, subDeleteAttempt.StatusCode);
+
+        // Alice's ledger has zero transactions and subscription is untouched
+        var aliceTxs = await alice.GetFromJsonAsync<TransactionDto[]>("/api/v1/transactions");
+        Assert.Empty(aliceTxs!);
+        var aliceSubs = await alice.GetFromJsonAsync<SubscriptionDto[]>("/api/v1/subscriptions");
+        Assert.Single(aliceSubs!, s => s.Name == "Cloud Storage");
+    }
+
+    [Fact]
+    public async Task Multi_currency_net_worth_and_fx_conversion_api_flow()
+    {
+        var (client, _) = await RegisterUserAsync("Global Nomad", "USD", "blank");
+
+        // USD account: $1,000
+        await client.PostAsJsonAsync("/api/v1/accounts", new CreateAccountRequest("Chase USD", "Chase", "DailySpending", "USD", 1_000m));
+        // CAD account: CA$500
+        await client.PostAsJsonAsync("/api/v1/accounts", new CreateAccountRequest("TD Canada", "TD", "SavingsVault", "CAD", 500m));
+
+        // Without FX rate, CAD must NOT be added 1:1
+        var beforeFx = await client.GetFromJsonAsync<DashboardDto>("/api/v1/dashboard");
+        Assert.Equal(100_000, beforeFx!.NetWorth.Minor); // $1,000 only
+
+        // Add CAD -> USD = 0.72
+        var fxRes = await client.PostAsJsonAsync("/api/v1/exchange-rates", new
+        {
+            from = "CAD",
+            to = "USD",
+            rate = 0.72m,
+            asOf = DateOnly.FromDateTime(DateTime.UtcNow),
+            source = "manual"
+        });
+        Assert.Equal(HttpStatusCode.OK, fxRes.StatusCode);
+
+        // Now Net Worth = $1,000 + (CA$500 * 0.72 = $360) = $1,360
+        var afterFx = await client.GetFromJsonAsync<DashboardDto>("/api/v1/dashboard");
+        Assert.Equal(136_000, afterFx!.NetWorth.Minor);
+        Assert.Equal("$1,360.00", afterFx.NetWorth.Formatted);
+    }
+
+    [Fact]
+    public async Task Tax_reserve_counts_only_business_revenue_never_business_expenses()
+    {
+        var (client, _) = await RegisterUserAsync("Indie Founder", "USD", "solopreneur");
+
         var accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
-        Assert.NotNull(accounts);
-        Assert.NotEmpty(accounts!);
-        Assert.DoesNotContain(accounts!, a => a.Slug == "stanbic" || a.Slug == "opay" || a.Slug == "cowrywise-emergency");
-        Assert.Contains(accounts!, a => a.Slug == "primary-checking");
+        var bizAcc = accounts!.First(a => a.Slug == "business-operating");
+
+        // Log $2,000 Business Expense
+        var expRes = await client.PostAsJsonAsync("/api/v1/businesses/primary-venture/transactions", new BusinessTransactionRequest(
+            "Expense", "Hosting", 2_000m, "USD", bizAcc.Id, DateOnly.FromDateTime(DateTime.UtcNow), "Cloud hosting", null));
+        Assert.Equal(HttpStatusCode.OK, expRes.StatusCode);
+
+        // Tax reserve YTD gross revenue MUST STILL BE $0!
+        var taxAfterExp = await client.GetFromJsonAsync<TaxReserveStatusDto>("/api/v1/business/tax-reserve");
+        Assert.Equal(0, taxAfterExp!.GrossBusinessRevenueYtd.Minor);
+        Assert.Equal(0, taxAfterExp.TargetTaxReserveRequired.Minor);
+
+        // Log $10,000 Business Revenue and set tax reserve to 20%
+        await client.PostAsJsonAsync("/api/v1/businesses/primary-venture/transactions", new BusinessTransactionRequest(
+            "Revenue", "Client Revenue", 10_000m, "USD", bizAcc.Id, DateOnly.FromDateTime(DateTime.UtcNow), "Client retainer", null));
+        var taxUpdate = await client.PutAsJsonAsync("/api/v1/business/tax-reserve", new UpdateTaxSettingsRequest(20m, "Quarterly", null));
+        Assert.Equal(HttpStatusCode.OK, taxUpdate.StatusCode);
+
+        var taxAfterRev = await taxUpdate.Content.ReadFromJsonAsync<TaxReserveStatusDto>();
+        Assert.Equal(1_000_000, taxAfterRev!.GrossBusinessRevenueYtd.Minor); // $10,000
+        Assert.Equal(200_000, taxAfterRev.TargetTaxReserveRequired.Minor);    // 20% = $2,000
+    }
+
+    [Fact]
+    public async Task Dynamic_income_sources_holdings_and_realtime_balance_lifecycle()
+    {
+        var (client, _) = await RegisterUserAsync("Maya", "CAD", "fifty_thirty_twenty");
+        var accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        var checking = accounts!.First(a => a.Slug == "primary-checking");
+
+        // Set opening snapshot of CA$4,000
+        await client.PostAsJsonAsync($"/api/v1/accounts/{checking.Id}/snapshots", new SnapshotRequest(
+            4_000m, "CAD", DateOnly.FromDateTime(DateTime.UtcNow), "Confirmed", "Opening", "opening"));
+
+        // Create dynamic income source
+        var incRes = await client.PostAsJsonAsync("/api/v1/income-sources", new IncomeSourceWriteRequest(
+            "Tech Salary", 5_000m, "CAD", 15, "Reliable", checking.Id, "Primary reliable salary"));
+        Assert.Equal(HttpStatusCode.OK, incRes.StatusCode);
+        var inc = await incRes.Content.ReadFromJsonAsync<IncomeSourceDto>();
+        Assert.Equal("CA$5,000.00", inc!.ExpectedAmount.Formatted);
+
+        // Create holding with units & cost basis
+        var holdRes = await client.PostAsJsonAsync("/api/v1/holdings", new CreateHoldingRequest(
+            "Vanguard S&P 500", "CAD", 0m, "Confirmed", null, "Liquid", "Retirement ETF", null, true, false, 10m, 100m, 125m, "VFV", "ETF"));
+        Assert.Equal(HttpStatusCode.OK, holdRes.StatusCode);
+        var holding = await holdRes.Content.ReadFromJsonAsync<HoldingDto>();
+        Assert.Equal(125_000, holding!.Amount.Minor); // 10 * 125 = CA$1,250
+        Assert.Equal(250m, holding.UnrealizedPnLMajor);
+
+        // Expense transaction updates live balance automatically, void restores it
+        var txRes = await client.PostAsJsonAsync("/api/v1/transactions", new TransactionWriteRequest(
+            DateOnly.FromDateTime(DateTime.UtcNow), "Expense", checking.Id, null, 250m, 0m, "CAD",
+            null, null, null, null, null, "Groceries", "Loblaws", null, null, false, false));
+        Assert.Equal(HttpStatusCode.OK, txRes.StatusCode);
+        var tx = await txRes.Content.ReadFromJsonAsync<TransactionDto>();
+
+        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        Assert.Equal(375_000, accounts!.First(a => a.Id == checking.Id).LatestBalance!.Minor);
+
+        await client.PostAsync($"/api/v1/transactions/{tx!.Id}/void", null);
+        accounts = await client.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        Assert.Equal(400_000, accounts!.First(a => a.Id == checking.Id).LatestBalance!.Minor);
+    }
+
+    [Fact]
+    public async Task Household_partner_deletion_never_deletes_primary_owner_workspace()
+    {
+        var (alice, _) = await RegisterUserAsync("Alice Owner", "USD", "zero_based");
+        var (bob, _) = await RegisterUserAsync("Bob Partner", "USD", "zero_based");
+
+        var invite = await (await alice.PostAsJsonAsync("/api/v1/household/invite", new HouseholdInviteRequest("Partner")))
+            .Content.ReadFromJsonAsync<HouseholdInviteResultDto>();
+        Assert.NotNull(invite);
+        Assert.StartsWith("/join?token=", invite!.InviteLink);
+
+        var joinRes = await bob.PostAsJsonAsync("/api/v1/household/join", new HouseholdJoinRequest(invite.Token));
+        Assert.Equal(HttpStatusCode.OK, joinRes.StatusCode);
+
+        // Bob deletes HIS own account -> Alice's account & workspace MUST survive intact!
+        var delBob = await bob.DeleteAsync("/api/v1/data/account");
+        Assert.Equal(HttpStatusCode.OK, delBob.StatusCode);
+
+        var aliceMe = await alice.GetFromJsonAsync<AuthStatusDto>("/api/v1/auth/me");
+        Assert.True(aliceMe!.Authenticated);
+        var aliceAccounts = await alice.GetFromJsonAsync<AccountDto[]>("/api/v1/accounts");
+        Assert.NotEmpty(aliceAccounts!);
+    }
+
+    [Fact]
+    public async Task Change_password_and_account_purge_lifecycle()
+    {
+        var (client, email) = await RegisterUserAsync("Security User", "GBP", "zero_based");
+
+        // Change password
+        var changeRes = await client.PostAsJsonAsync("/api/v1/auth/change-password",
+            new ChangePasswordRequest("StrongPassword!2026", "NewerStrongerPass!99"));
+        Assert.Equal(HttpStatusCode.OK, changeRes.StatusCode);
+
+        await client.PostAsync("/api/v1/auth/logout", null);
+
+        // Old password fails
+        var oldLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, "StrongPassword!2026"));
+        Assert.Equal(HttpStatusCode.BadRequest, oldLogin.StatusCode);
+
+        // New password succeeds
+        var newLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, "NewerStrongerPass!99"));
+        Assert.Equal(HttpStatusCode.OK, newLogin.StatusCode);
+
+        // Delete account
+        var delRes = await client.DeleteAsync("/api/v1/data/account");
+        Assert.Equal(HttpStatusCode.OK, delRes.StatusCode);
+
+        var afterDel = await client.GetAsync("/api/v1/dashboard");
+        Assert.Equal(HttpStatusCode.Unauthorized, afterDel.StatusCode);
+    }
+
+    [Fact]
+    public async Task AiCoPilot_forecast_and_debt_simulation_operate_in_user_currency()
+    {
+        var (client, _) = await RegisterUserAsync("Global Pro", "GBP", "zero_based");
+
+        var parseRes = await client.PostAsJsonAsync("/api/v1/transactions/ai-parse",
+            new NaturalLanguageParseRequest("Spent £32.50 at Pret for lunch yesterday"));
+        Assert.Equal(HttpStatusCode.OK, parseRes.StatusCode);
+        var parsed = await parseRes.Content.ReadFromJsonAsync<NaturalLanguageParseResultDto>();
+        Assert.True(parsed!.Success);
+        Assert.Equal(32.50m, parsed.ProposedTransaction!.Amount);
+        Assert.Equal("GBP", parsed.ProposedTransaction.Currency);
+
+        var radar = await client.GetFromJsonAsync<BurnVelocityRadarDto>("/api/v1/budget/velocity-radar");
+        Assert.NotNull(radar);
+
+        var forecast = await client.GetFromJsonAsync<CashFlowForecastDto>("/api/v1/forecast/cash-flow");
+        Assert.Equal(90, forecast!.DailyTimeline.Count);
+        Assert.Equal("GBP", forecast.CurrentLiquidCash.CurrencyCode);
+
+        await client.PostAsJsonAsync("/api/v1/liabilities", new LiabilityWriteRequest(
+            "Barclaycard", null, "Barclays", 2_000m, 1_500m, "GBP", 19.9m, 120m, null, null));
+        var sim = await client.GetFromJsonAsync<DebtPayoffSimulationDto>("/api/v1/debt/payoff-simulation?extraMonthly=100");
+        Assert.Equal("GBP", sim!.TotalDebtBalance.CurrencyCode);
+        Assert.True(sim.Avalanche.TotalMonthsToDebtFree > 0);
     }
 }

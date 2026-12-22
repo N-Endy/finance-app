@@ -1,12 +1,14 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { Shell, Card, Reveal } from "@/components/ui";
+import { Shell, Card, Reveal, ConfirmModal } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
 import { api } from "@/lib/api";
 import { failMessage } from "@/lib/feedback";
+import { POPULAR_CURRENCIES } from "@/lib/currency";
 import type {
-  Account, AllocationLine, BudgetItem, CalendarItem, Envelope, FamilyRow, IncomePreview, Rule, UnassignedCash,
-  BurnVelocityRadar, AiPaydayAllocationPlan
+  Account, BudgetItem, CalendarItem, Envelope, FamilyRow, IncomePreview, IncomeSource,
+  Rule, Subscription, UnassignedCash, BurnVelocityRadar, AiPaydayAllocationPlan
 } from "@/lib/types";
 
 function major(value: number | null | undefined) {
@@ -14,20 +16,23 @@ function major(value: number | null | undefined) {
 }
 
 export default function BudgetPage() {
+  const { baseCurrency } = useBaseCurrency();
   const [items, setItems] = useState<BudgetItem[]>([]);
   const [envelopes, setEnvelopes] = useState<Envelope[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [unassigned, setUnassigned] = useState<UnassignedCash | null>(null);
-  const [salary, setSalary] = useState<AllocationLine[]>([]);
+  const [incomeSources, setIncomeSources] = useState<IncomeSource[]>([]);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [family, setFamily] = useState<FamilyRow[]>([]);
   const [calendar, setCalendar] = useState<CalendarItem[]>([]);
   const [rules, setRules] = useState<Rule[]>([]);
-  const [preview, setPreview] = useState<IncomePreview | null>(null);
+  const [preview, setPreview] = useState<{ slug: string; data: IncomePreview } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [familyDrafts, setFamilyDrafts] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
   const [showRebalance, setShowRebalance] = useState(false);
   const [fromEnvelopeId, setFromEnvelopeId] = useState("");
   const [toEnvelopeId, setToEnvelopeId] = useState("");
@@ -36,7 +41,7 @@ export default function BudgetPage() {
 
   const [showPaydayAssign, setShowPaydayAssign] = useState(false);
   const [paydayAmounts, setPaydayAmounts] = useState<Record<string, string>>({});
-  const [selectedFundingAccount, setSelectedFundingAccount] = useState<string>("");
+  const [selectedFundingAccount, setSelectedFundingAccount] = useState("");
   const [radar, setRadar] = useState<BurnVelocityRadar | null>(null);
   const [aiPlan, setAiPlan] = useState<AiPaydayAllocationPlan | null>(null);
 
@@ -47,23 +52,44 @@ export default function BudgetPage() {
   const [newEnvPurpose, setNewEnvPurpose] = useState("");
 
   const [editingEnvelope, setEditingEnvelope] = useState<{
-    id: string;
-    name: string;
-    class: string;
-    plannedAmount: string;
-    purpose: string;
+    id: string; name: string; class: string; plannedAmount: string; purpose: string;
   } | null>(null);
+  const [envelopeToDelete, setEnvelopeToDelete] = useState<Envelope | null>(null);
+
+  // Dynamic Income Source form
+  const [showAddIncome, setShowAddIncome] = useState(false);
+  const [incomeForm, setIncomeForm] = useState({
+    name: "", expectedAmount: "", currency: baseCurrency, expectedDayOfMonth: "1",
+    reliability: "Reliable", destinationAccountId: "", rule: ""
+  });
+
+  // Dynamic Subscription form
+  const [showAddSub, setShowAddSub] = useState(false);
+  const [subForm, setSubForm] = useState({
+    name: "", amount: "", currency: baseCurrency, frequency: "Monthly",
+    paymentAccountId: "", nextBillingDate: new Date().toISOString().slice(0, 10), category: "Subscriptions", isBusiness: false
+  });
+
+  // Dynamic Family Recipient form
+  const [showAddFamily, setShowAddFamily] = useState(false);
+  const [familyForm, setFamilyForm] = useState({ name: "", amount: "", purpose: "" });
 
   const today = new Date();
   const date = today.toISOString().slice(0, 10);
 
+  useEffect(() => {
+    setIncomeForm((prev) => ({ ...prev, currency: baseCurrency }));
+    setSubForm((prev) => ({ ...prev, currency: baseCurrency }));
+  }, [baseCurrency]);
+
   async function load() {
-    const [budgetItems, envs, accs, unassignedDto, salaryLines, familyRows, calendarItems, planRules, radarDto] = await Promise.all([
+    const [budgetItems, envs, accs, unassignedDto, sources, subs, familyRows, calendarItems, planRules, radarDto] = await Promise.all([
       api.budget(),
       api.envelopes(),
       api.accounts(),
       api.unassignedCash().catch(() => null),
-      api.plan("salary").catch(() => []),
+      api.incomeSources().catch(() => []),
+      api.subscriptions().catch(() => []),
       api.family().catch(() => []),
       api.calendar(today.getFullYear(), today.getMonth() + 1).catch(() => []),
       api.rules().catch(() => []),
@@ -73,7 +99,8 @@ export default function BudgetPage() {
     setEnvelopes(envs);
     setAccounts(accs);
     setUnassigned(unassignedDto);
-    setSalary(salaryLines);
+    setIncomeSources(sources);
+    setSubscriptions(subs);
     setFamily(familyRows);
     setCalendar(calendarItems);
     setRules(planRules);
@@ -86,7 +113,17 @@ export default function BudgetPage() {
       const positiveAcc = accs.find((a) => (a.latestBalance?.minor ?? 0) > 0) ?? accs[0];
       setSelectedFundingAccount(positiveAcc.id);
     }
+    if (!subForm.paymentAccountId && accs.length > 0) {
+      setSubForm((prev) => ({ ...prev, paymentAccountId: accs[0].id }));
+    }
+    if (!incomeForm.destinationAccountId && accs.length > 0) {
+      setIncomeForm((prev) => ({ ...prev, destinationAccountId: accs[0].id }));
+    }
   }
+
+  useEffect(() => {
+    void load().catch((err) => setError(failMessage(err)));
+  }, []);
 
   async function handleAiRecommend() {
     setError(null);
@@ -97,9 +134,7 @@ export default function BudgetPage() {
       setAiPlan(plan);
       const newAmounts: Record<string, string> = {};
       plan.recommendations.forEach((r) => {
-        if (r.recommendedAmount > 0) {
-          newAmounts[r.envelopeId] = r.recommendedAmount.toFixed(2);
-        }
+        if (r.recommendedAmount > 0) newAmounts[r.envelopeId] = r.recommendedAmount.toFixed(2);
       });
       setPaydayAmounts(newAmounts);
       setShowPaydayAssign(true);
@@ -113,7 +148,7 @@ export default function BudgetPage() {
 
   async function handleBatchAssign() {
     if (!selectedFundingAccount) {
-      setError("Please select a funding account with available balance.");
+      setError("Select a funding account with available balance.");
       return;
     }
     const assignments = Object.entries(paydayAmounts)
@@ -127,20 +162,19 @@ export default function BudgetPage() {
       .filter((a) => a.amount > 0);
 
     if (assignments.length === 0) {
-      setError("Please enter at least one envelope allocation amount.");
+      setError("Enter at least one envelope allocation amount.");
       return;
     }
 
     setError(null);
     setMessage(null);
     setBusy("payday-assign");
-
     try {
       await api.batchAssign(assignments);
       await load();
       setShowPaydayAssign(false);
       setPaydayAmounts({});
-      setMessage(`Successfully assigned funds across ${assignments.length} envelopes.`);
+      setMessage(`Assigned funds across ${assignments.length} envelope(s).`);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -151,7 +185,7 @@ export default function BudgetPage() {
   async function handleRebalance(event: FormEvent) {
     event.preventDefault();
     if (!fromEnvelopeId || !toEnvelopeId || !rebalanceAmount) {
-      setError("Please pick both source and target envelopes and enter an amount.");
+      setError("Pick both source and target envelopes and enter an amount.");
       return;
     }
     setError(null);
@@ -162,7 +196,7 @@ export default function BudgetPage() {
         fromEnvelopeId,
         toEnvelopeId,
         amount: Number(rebalanceAmount),
-        notes: rebalanceNotes || "Roll with the punches rebalance"
+        notes: rebalanceNotes || "Envelope rebalance"
       });
       await load();
       setShowRebalance(false);
@@ -176,8 +210,6 @@ export default function BudgetPage() {
     }
   }
 
-  useEffect(() => { void load().catch((err) => setError(failMessage(err))); }, []);
-
   async function saveBudget(event: FormEvent, category: string) {
     event.preventDefault();
     setError(null);
@@ -186,53 +218,7 @@ export default function BudgetPage() {
     try {
       await api.updateBudget(category, { amount: Number(drafts[category]) });
       await load();
-      setMessage(`${category} saved.`);
-    } catch (err) {
-      setError(failMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function saveFamily(event: FormEvent, row: FamilyRow) {
-    event.preventDefault();
-    setError(null);
-    setMessage(null);
-    setBusy(row.id);
-    try {
-      await api.updateFamily(row.id, { amount: Number(familyDrafts[row.id]), purpose: row.purpose });
-      await load();
-      setMessage(`${row.recipient} saved.`);
-    } catch (err) {
-      setError(failMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function previewIncome(source: "salary" | "secondary") {
-    setError(null);
-    setBusy(source);
-    try {
-      setPreview(await api.incomePreview(source, date));
-    } catch (err) {
-      setError(failMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function confirmIncome() {
-    if (!preview) return;
-    const source = preview.planName.includes("Secondary") ? "secondary" : "salary";
-    setError(null);
-    setMessage(null);
-    setBusy("confirm");
-    try {
-      await api.incomeConfirm(source, date);
-      setPreview(null);
-      await load();
-      setMessage("Recorded planned movements.");
+      setMessage(`${category} budget saved.`);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -265,16 +251,6 @@ export default function BudgetPage() {
     }
   }
 
-  function startEditEnvelope(env: Envelope, item?: BudgetItem) {
-    setEditingEnvelope({
-      id: env.id,
-      name: env.name,
-      class: env.class || "Spend",
-      plannedAmount: item?.budget.major != null ? String(item.budget.major) : "",
-      purpose: env.purpose || ""
-    });
-  }
-
   async function handleSaveEditEnvelope(e: FormEvent) {
     e.preventDefault();
     if (!editingEnvelope || !editingEnvelope.name.trim()) return;
@@ -285,12 +261,13 @@ export default function BudgetPage() {
       await api.updateEnvelope(editingEnvelope.id, {
         name: editingEnvelope.name.trim(),
         class: editingEnvelope.class,
-        plannedAmount: editingEnvelope.plannedAmount ? parseFloat(editingEnvelope.plannedAmount) : undefined,
+        plannedAmount: editingEnvelope.plannedAmount !== "" ? parseFloat(editingEnvelope.plannedAmount) : undefined,
         purpose: editingEnvelope.purpose.trim() || undefined
       });
+      const updatedName = editingEnvelope.name;
       setEditingEnvelope(null);
       await load();
-      setMessage(`Envelope "${editingEnvelope.name}" updated successfully.`);
+      setMessage(`Envelope "${updatedName}" updated.`);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -298,17 +275,139 @@ export default function BudgetPage() {
     }
   }
 
-  async function handleDeleteEnvelope(env: Envelope) {
-    if (!confirm(`Are you sure you want to remove or archive "${env.name}"? If any transactions are attached to it, it will be safely archived; otherwise, it will be deleted.`)) {
-      return;
-    }
+  async function confirmDeleteEnvelope() {
+    if (!envelopeToDelete) return;
+    const env = envelopeToDelete;
     setError(null);
     setMessage(null);
     setBusy(`delete-${env.id}`);
     try {
       await api.deleteEnvelope(env.id);
+      setEnvelopeToDelete(null);
       await load();
       setMessage(`Envelope "${env.name}" was removed/archived.`);
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCreateIncomeSource(e: FormEvent) {
+    e.preventDefault();
+    if (!incomeForm.name.trim()) return;
+    setError(null);
+    setBusy("create-income");
+    try {
+      await api.createIncomeSource({
+        name: incomeForm.name.trim(),
+        expectedAmount: Number(incomeForm.expectedAmount) || 0,
+        currency: incomeForm.currency,
+        expectedDayOfMonth: Number(incomeForm.expectedDayOfMonth) || 1,
+        reliability: incomeForm.reliability,
+        destinationAccountId: incomeForm.destinationAccountId || null,
+        rule: incomeForm.rule.trim() || undefined
+      });
+      setShowAddIncome(false);
+      setIncomeForm({ name: "", expectedAmount: "", currency: baseCurrency, expectedDayOfMonth: "1", reliability: "Reliable", destinationAccountId: accounts[0]?.id ?? "", rule: "" });
+      await load();
+      setMessage("Income source added.");
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePreviewIncome(slug: string) {
+    setError(null);
+    setBusy(`preview-${slug}`);
+    try {
+      setPreview({ slug, data: await api.incomePreview(slug, date) });
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleConfirmIncome() {
+    if (!preview) return;
+    setError(null);
+    setBusy("confirm-income");
+    try {
+      await api.incomeConfirm(preview.slug, date);
+      setPreview(null);
+      await load();
+      setMessage("Income receipt and planned allocation transfers recorded.");
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCreateSubscription(e: FormEvent) {
+    e.preventDefault();
+    if (!subForm.name.trim() || !subForm.paymentAccountId) return;
+    setError(null);
+    setBusy("create-sub");
+    try {
+      await api.createSubscription({
+        name: subForm.name.trim(),
+        amount: Number(subForm.amount) || 0,
+        currency: subForm.currency,
+        frequency: subForm.frequency,
+        paymentAccountId: subForm.paymentAccountId,
+        nextBillingDate: subForm.nextBillingDate,
+        category: subForm.category || "Subscriptions",
+        isBusiness: subForm.isBusiness,
+        isActive: true
+      });
+      setShowAddSub(false);
+      setSubForm({ name: "", amount: "", currency: baseCurrency, frequency: "Monthly", paymentAccountId: accounts[0]?.id ?? "", nextBillingDate: date, category: "Subscriptions", isBusiness: false });
+      await load();
+      setMessage("Subscription added.");
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCreateFamily(e: FormEvent) {
+    e.preventDefault();
+    if (!familyForm.name.trim()) return;
+    setError(null);
+    setBusy("create-family");
+    try {
+      await api.createFamilyRecipient({
+        name: familyForm.name.trim(),
+        recurringAmount: familyForm.amount ? Number(familyForm.amount) : null,
+        currency: baseCurrency,
+        purpose: familyForm.purpose.trim() || "Monthly support",
+        isRecurring: true
+      });
+      setShowAddFamily(false);
+      setFamilyForm({ name: "", amount: "", purpose: "" });
+      await load();
+      setMessage("Family support recipient added.");
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveFamily(event: FormEvent, row: FamilyRow) {
+    event.preventDefault();
+    setError(null);
+    setMessage(null);
+    setBusy(row.id);
+    try {
+      await api.updateFamily(row.id, { amount: Number(familyDrafts[row.id]), purpose: row.purpose });
+      await load();
+      setMessage(`${row.recipient} saved.`);
     } catch (err) {
       setError(failMessage(err));
     } finally {
@@ -321,13 +420,9 @@ export default function BudgetPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem", marginBottom: "0.5rem" }}>
         <div>
           <h1>Zero-Based Envelope Budgeting</h1>
-          <p className="lede">Give every dollar, pound, or naira a job. Budget, actual, and remaining for each category.</p>
+          <p className="lede">Give every unit of {baseCurrency} a job. Manage envelopes, income streams, subscriptions, and pacing.</p>
         </div>
-        <button
-          className="btn"
-          style={{ whiteSpace: "nowrap", padding: "0.6rem 1.2rem", fontWeight: 600 }}
-          onClick={() => setShowAddEnvelope(!showAddEnvelope)}
-        >
+        <button className="btn" onClick={() => setShowAddEnvelope(!showAddEnvelope)}>
           {showAddEnvelope ? "Cancel" : "+ Add Envelope"}
         </button>
       </div>
@@ -335,54 +430,36 @@ export default function BudgetPage() {
       {showAddEnvelope && (
         <Card title="Add a New Spending Envelope">
           <form className="stack" onSubmit={saveNewEnvelope}>
-            <div className="grid two" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Envelope Name *</label>
-                <input
-                  required
-                  placeholder="e.g. Groceries, Gym, Vehicle Maintenance, Dining Out"
-                  value={newEnvName}
-                  onChange={(e) => setNewEnvName(e.target.value)}
-                />
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Envelope Class</label>
+            <div className="grid two">
+              <label>
+                Envelope Name *
+                <input required placeholder="e.g. Groceries, Gym, Dining Out" value={newEnvName} onChange={(e) => setNewEnvName(e.target.value)} />
+              </label>
+              <label>
+                Envelope Class
                 <select value={newEnvClass} onChange={(e) => setNewEnvClass(e.target.value)}>
-                  <option value="Spend">Spend (Discretionary, dining, daily lifestyle)</option>
-                  <option value="Committed">Committed (Fixed bills, rent, utilities)</option>
-                  <option value="Savings">Savings & Sinking Funds (Future planned expenses)</option>
-                  <option value="Emergency">Emergency Reserve (Uncompromised safety cushion)</option>
-                  <option value="Business">Business Expense (Tools, operating costs)</option>
-                  <option value="Investment">Investment & Wealth Accumulation</option>
+                  <option value="Spend">Spend (Daily discretionary & lifestyle)</option>
+                  <option value="Committed">Committed (Rent, utilities, fixed bills)</option>
+                  <option value="Sinking">Sinking Fund (Planned irregular expenses)</option>
+                  <option value="Savings">Savings (Long-term goals)</option>
+                  <option value="Emergency">Emergency Reserve</option>
+                  <option value="Business">Business Operating</option>
+                  <option value="Investment">Investment & Wealth</option>
                 </select>
-              </div>
+              </label>
             </div>
-
-            <div className="grid two" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Monthly Planned Budget</label>
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="0.00"
-                  value={newEnvBudget}
-                  onChange={(e) => setNewEnvBudget(e.target.value)}
-                />
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Purpose or Operating Rule</label>
-                <input
-                  placeholder="e.g. Weekly supermarket shopping and essential household supplies"
-                  value={newEnvPurpose}
-                  onChange={(e) => setNewEnvPurpose(e.target.value)}
-                />
-              </div>
+            <div className="grid two">
+              <label>
+                Monthly Planned Budget ({baseCurrency})
+                <input type="number" step="any" min="0" placeholder="0.00" value={newEnvBudget} onChange={(e) => setNewEnvBudget(e.target.value)} />
+              </label>
+              <label>
+                Purpose or Operating Rule
+                <input placeholder="e.g. Weekly groceries and household supplies" value={newEnvPurpose} onChange={(e) => setNewEnvPurpose(e.target.value)} />
+              </label>
             </div>
-
-            <div className="row" style={{ marginTop: "0.5rem" }}>
-              <button className="btn" type="submit" disabled={busy === "create-envelope"}>
-                {busy === "create-envelope" ? "Saving..." : "Create Envelope"}
-              </button>
+            <div className="row">
+              <button className="btn" type="submit" disabled={busy === "create-envelope"}>Create Envelope</button>
               <button className="btn ghost" type="button" onClick={() => setShowAddEnvelope(false)}>Cancel</button>
             </div>
           </form>
@@ -392,69 +469,37 @@ export default function BudgetPage() {
       {editingEnvelope && (
         <Card title={`Edit Envelope: ${editingEnvelope.name}`}>
           <form className="stack" onSubmit={handleSaveEditEnvelope}>
-            <div className="grid two" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                  Envelope Name *
-                </label>
-                <input
-                  required
-                  placeholder="e.g. Groceries & Essentials"
-                  value={editingEnvelope.name}
-                  onChange={(e) => setEditingEnvelope({ ...editingEnvelope, name: e.target.value })}
-                />
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                  Envelope Class
-                </label>
-                <select
-                  value={editingEnvelope.class}
-                  onChange={(e) => setEditingEnvelope({ ...editingEnvelope, class: e.target.value })}
-                >
-                  <option value="Spend">Spend (Discretionary, dining, daily lifestyle)</option>
-                  <option value="Committed">Committed (Fixed bills, rent, utilities)</option>
-                  <option value="Savings">Savings & Sinking Funds (Future planned expenses)</option>
-                  <option value="Emergency">Emergency Reserve (Uncompromised safety cushion)</option>
-                  <option value="Business">Business Expense (Tools, operating costs)</option>
-                  <option value="Investment">Investment & Wealth Accumulation</option>
+            <div className="grid two">
+              <label>
+                Envelope Name *
+                <input required value={editingEnvelope.name} onChange={(e) => setEditingEnvelope({ ...editingEnvelope, name: e.target.value })} />
+              </label>
+              <label>
+                Envelope Class
+                <select value={editingEnvelope.class} onChange={(e) => setEditingEnvelope({ ...editingEnvelope, class: e.target.value })}>
+                  <option value="Spend">Spend</option>
+                  <option value="Committed">Committed</option>
+                  <option value="Sinking">Sinking</option>
+                  <option value="Savings">Savings</option>
+                  <option value="Emergency">Emergency</option>
+                  <option value="Business">Business</option>
+                  <option value="Investment">Investment</option>
                 </select>
-              </div>
+              </label>
             </div>
-
-            <div className="grid two" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                  Monthly Planned Budget
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder="0.00"
-                  value={editingEnvelope.plannedAmount}
-                  onChange={(e) => setEditingEnvelope({ ...editingEnvelope, plannedAmount: e.target.value })}
-                />
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>
-                  Purpose or Operating Rule
-                </label>
-                <input
-                  placeholder="e.g. Weekly supermarket shopping and essential household supplies"
-                  value={editingEnvelope.purpose}
-                  onChange={(e) => setEditingEnvelope({ ...editingEnvelope, purpose: e.target.value })}
-                />
-              </div>
+            <div className="grid two">
+              <label>
+                Monthly Planned Budget ({baseCurrency})
+                <input type="number" step="any" min="0" value={editingEnvelope.plannedAmount} onChange={(e) => setEditingEnvelope({ ...editingEnvelope, plannedAmount: e.target.value })} />
+              </label>
+              <label>
+                Purpose
+                <input value={editingEnvelope.purpose} onChange={(e) => setEditingEnvelope({ ...editingEnvelope, purpose: e.target.value })} />
+              </label>
             </div>
-
-            <div className="row" style={{ marginTop: "0.5rem" }}>
-              <button className="btn" type="submit" disabled={busy === "edit-envelope"}>
-                {busy === "edit-envelope" ? "Saving..." : "Save Changes"}
-              </button>
-              <button className="btn ghost" type="button" onClick={() => setEditingEnvelope(null)}>
-                Cancel
-              </button>
+            <div className="row">
+              <button className="btn" type="submit" disabled={busy === "edit-envelope"}>Save Changes</button>
+              <button className="btn ghost" type="button" onClick={() => setEditingEnvelope(null)}>Cancel</button>
             </div>
           </form>
         </Card>
@@ -463,59 +508,31 @@ export default function BudgetPage() {
       {message && <p className="sentence">{message}</p>}
       {error && <p className="error">{error}</p>}
 
-      {/* Unassigned Cash & Zero-Based Status Banner */}
       {unassigned && (
         <div style={{
           padding: "1.25rem 1.5rem",
           borderRadius: "10px",
-          background: (unassigned.unassignedCash.minor ?? 0) > 0
-            ? "rgba(16,185,129,0.12)"
-            : unassigned.isFullyAssigned
-              ? "rgba(255,255,255,0.04)"
-              : "rgba(239,68,68,0.12)",
-          border: (unassigned.unassignedCash.minor ?? 0) > 0
-            ? "1px solid rgba(16,185,129,0.3)"
-            : unassigned.isFullyAssigned
-              ? "1px solid rgba(255,255,255,0.1)"
-              : "1px solid rgba(239,68,68,0.3)",
+          background: (unassigned.unassignedCash.minor ?? 0) > 0 ? "rgba(30, 224, 135, 0.1)" : unassigned.isFullyAssigned ? "rgba(255,255,255,0.03)" : "rgba(240, 90, 74, 0.1)",
+          border: `1px solid ${(unassigned.unassignedCash.minor ?? 0) > 0 ? "rgba(30, 224, 135, 0.3)" : unassigned.isFullyAssigned ? "var(--line)" : "rgba(240, 90, 74, 0.35)"}`,
           marginBottom: "1.25rem"
         }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
             <div>
-              <div style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--muted, #8e9e96)", fontWeight: 600 }}>
+              <div style={{ fontSize: "0.78rem", textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--muted)", fontWeight: 600 }}>
                 Zero-Based Cash Allocation Status
               </div>
               <div style={{ fontSize: "1.5rem", fontWeight: 700, marginTop: "0.2rem" }}>
-                {unassigned.unassignedCash.formatted}
-                <span style={{ fontSize: "0.85rem", fontWeight: 400, color: "var(--muted, #8e9e96)", marginLeft: "0.5rem" }}>
-                  unassigned to envelopes
-                </span>
+                {unassigned.unassignedCash.formatted}{" "}
+                <span style={{ fontSize: "0.85rem", fontWeight: 400, color: "var(--muted)" }}>unassigned</span>
               </div>
-              <p style={{ margin: "0.3rem 0 0", fontSize: "0.88rem", color: "var(--muted, #8e9e96)" }}>
-                {unassigned.sentence}
-              </p>
+              <p className="sentence" style={{ margin: "0.3rem 0 0" }}>{unassigned.sentence}</p>
             </div>
             {(unassigned.unassignedCash.minor ?? 0) > 0 && (
-              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy === "ai-alloc"}
-                  onClick={() => void handleAiRecommend()}
-                  style={{
-                    fontWeight: 600,
-                    background: "rgba(16,185,129,0.2)",
-                    border: "1px solid rgba(16,185,129,0.5)"
-                  }}
-                >
-                  {busy === "ai-alloc" ? "Consulting AI Advisor..." : "✨ AI Auto-Fill Allocation"}
+              <div className="row" style={{ gap: "0.5rem" }}>
+                <button type="button" className="btn" disabled={busy === "ai-alloc"} onClick={() => void handleAiRecommend()}>
+                  {busy === "ai-alloc" ? "Consulting AI…" : "AI Auto-Fill Allocation"}
                 </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => setShowPaydayAssign((v) => !v)}
-                  style={{ fontWeight: 600 }}
-                >
+                <button type="button" className="btn ghost" onClick={() => setShowPaydayAssign((v) => !v)}>
                   {showPaydayAssign ? "Hide Tool" : "Manual Allocation"}
                 </button>
               </div>
@@ -523,138 +540,75 @@ export default function BudgetPage() {
           </div>
 
           {showPaydayAssign && (
-            <div style={{ marginTop: "1.25rem", paddingTop: "1.25rem", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.4rem" }}>
-                <h3 style={{ fontSize: "1.05rem", fontWeight: 600, margin: 0 }}>
-                  Payday Envelope Allocation (&quot;Give Every Money A Job&quot;)
-                </h3>
-                {aiPlan && (
-                  <span style={{ fontSize: "0.75rem", background: "rgba(16,185,129,0.15)", color: "#10b981", padding: "0.2rem 0.5rem", borderRadius: "4px", fontWeight: 600 }}>
-                    ✨ AI Co-Pilot Active
-                  </span>
-                )}
-              </div>
-              <p style={{ fontSize: "0.85rem", color: "var(--muted, #8e9e96)", margin: "0 0 1rem" }}>
-                Distribute liquid funds across your active envelopes. Zero unassigned cash = perfectly balanced ledger.
-              </p>
-
+            <div style={{ marginTop: "1.25rem", paddingTop: "1.25rem", borderTop: "1px solid var(--line)" }}>
               {aiPlan && (
-                <div style={{
-                  padding: "0.85rem 1rem",
-                  background: "rgba(16,185,129,0.08)",
-                  border: "1px solid rgba(16,185,129,0.25)",
-                  borderRadius: "6px",
-                  marginBottom: "1rem",
-                  fontSize: "0.85rem"
-                }}>
-                  <div style={{ fontWeight: 600, color: "#10b981", marginBottom: "0.2rem" }}>
-                    Allocation Strategy Rationale:
-                  </div>
-                  <div style={{ color: "var(--foreground, #e5e7eb)" }}>
-                    {aiPlan.summaryRationale}
-                  </div>
-                </div>
+                <p className="sentence" style={{ color: "var(--accent)", marginBottom: "0.75rem" }}>
+                  AI Strategy: {aiPlan.summaryRationale}
+                </p>
               )}
-
               <div style={{ marginBottom: "1rem", maxWidth: "340px" }}>
-                <label style={{ fontSize: "0.8rem", color: "var(--muted, #8e9e96)", display: "block", marginBottom: "0.3rem" }}>
-                  Funding Source Account:
+                <label>
+                  Funding Account
+                  <select value={selectedFundingAccount} onChange={(e) => setSelectedFundingAccount(e.target.value)}>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name} ({a.latestBalance?.formatted ?? "No balance"})</option>
+                    ))}
+                  </select>
                 </label>
-                <select
-                  value={selectedFundingAccount}
-                  onChange={(e) => setSelectedFundingAccount(e.target.value)}
-                  style={{ width: "100%", padding: "0.6rem", borderRadius: "6px", background: "rgba(0,0,0,0.3)", color: "#fff", border: "1px solid rgba(255,255,255,0.15)" }}
-                >
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.latestBalance?.formatted ?? "No balance"})
-                    </option>
-                  ))}
-                </select>
               </div>
-
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.75rem", marginBottom: "1rem" }}>
                 {envelopes.map((env) => {
                   const rec = aiPlan?.recommendations.find((r) => r.envelopeId === env.id);
                   return (
-                    <div key={env.id} style={{ background: "rgba(0,0,0,0.2)", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.06)" }}>
+                    <div key={env.id} style={{ background: "rgba(0,0,0,0.2)", padding: "0.75rem", borderRadius: "6px", border: "1px solid var(--line)" }}>
                       <div style={{ fontWeight: 600, fontSize: "0.88rem" }}>{env.name}</div>
-                      <div style={{ fontSize: "0.75rem", color: "var(--muted, #8e9e96)", marginBottom: "0.4rem" }}>{env.purpose || env.class}</div>
+                      <div style={{ fontSize: "0.75rem", color: "var(--muted)", marginBottom: "0.4rem" }}>{env.purpose || env.class}</div>
                       <input
                         type="number"
                         step="0.01"
                         placeholder="0.00"
                         value={paydayAmounts[env.id] ?? ""}
                         onChange={(e) => setPaydayAmounts((prev) => ({ ...prev, [env.id]: e.target.value }))}
-                        style={{ width: "100%", padding: "0.5rem", borderRadius: "4px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#fff" }}
                       />
                       {rec && rec.recommendedAmount > 0 && (
-                        <div style={{ marginTop: "0.35rem", fontSize: "0.72rem", color: "#10b981", lineHeight: 1.3 }}>
-                          💡 {rec.rationale}
-                        </div>
+                        <div style={{ marginTop: "0.35rem", fontSize: "0.72rem", color: "var(--accent)" }}>{rec.rationale}</div>
                       )}
                     </div>
                   );
                 })}
               </div>
-
-              <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy === "payday-assign"}
-                  onClick={() => void handleBatchAssign()}
-                  style={{ fontWeight: 600 }}
-                >
-                  {busy === "payday-assign" ? "Saving allocations..." : "Confirm & Assign to Envelopes"}
+              <div className="row" style={{ gap: "0.75rem" }}>
+                <button type="button" className="btn" disabled={busy === "payday-assign"} onClick={() => void handleBatchAssign()}>
+                  {busy === "payday-assign" ? "Assigning…" : "Confirm & Assign"}
                 </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => { setPaydayAmounts({}); setShowPaydayAssign(false); setAiPlan(null); }}
-                >
-                  Cancel
-                </button>
+                <button type="button" className="btn ghost" onClick={() => { setPaydayAmounts({}); setShowPaydayAssign(false); setAiPlan(null); }}>Cancel</button>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Burn Velocity Radar */}
       {radar && radar.items.length > 0 && (
-        <Card title="⚡ Burn Velocity Radar (Pacing Early-Warning)">
-          <p className="sentence" style={{ margin: "0 0 1rem", fontSize: "0.88rem" }}>
+        <Card title="Burn Velocity Radar">
+          <p className="sentence" style={{ margin: "0 0 1rem" }}>
             {radar.overallAssessment} (Day {radar.daysElapsedInMonth} of {radar.totalDaysInMonth})
           </p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.75rem", marginBottom: "1.25rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "0.75rem" }}>
             {radar.items.map((item) => {
               const isCrit = item.status === "Critical";
               const isCaut = item.status === "Caution";
-              const badgeBg = isCrit ? "rgba(239,68,68,0.15)" : isCaut ? "rgba(245,158,11,0.15)" : "rgba(16,185,129,0.15)";
-              const badgeColor = isCrit ? "#ef4444" : isCaut ? "#f59e0b" : "#10b981";
-              const borderColor = isCrit ? "rgba(239,68,68,0.3)" : isCaut ? "rgba(245,158,11,0.3)" : "rgba(255,255,255,0.06)";
-
+              const badgeColor = isCrit ? "var(--alert)" : isCaut ? "var(--watch)" : "var(--accent)";
+              const borderColor = isCrit ? "rgba(240,90,74,0.4)" : isCaut ? "rgba(224,168,74,0.4)" : "var(--line)";
               return (
-                <div
-                  key={item.envelopeId}
-                  style={{
-                    background: "rgba(0,0,0,0.2)",
-                    padding: "0.85rem",
-                    borderRadius: "8px",
-                    border: `1px solid ${borderColor}`
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.3rem" }}>
-                    <div style={{ fontWeight: 600, fontSize: "0.92rem" }}>{item.envelopeName}</div>
-                    <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "0.15rem 0.4rem", borderRadius: "4px", background: badgeBg, color: badgeColor }}>
-                      {item.status.toUpperCase()}
-                    </span>
+                <div key={item.envelopeId} style={{ background: "rgba(0,0,0,0.2)", padding: "0.85rem", borderRadius: "8px", border: `1px solid ${borderColor}` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.3rem" }}>
+                    <strong style={{ fontSize: "0.92rem" }}>{item.envelopeName}</strong>
+                    <span className="badge" style={{ color: badgeColor }}>{item.status.toUpperCase()}</span>
                   </div>
-                  <div style={{ fontSize: "0.78rem", color: "var(--muted, #8e9e96)", marginBottom: "0.4rem" }}>
+                  <div style={{ fontSize: "0.78rem", color: "var(--muted)", marginBottom: "0.35rem" }}>
                     {item.remainingAmount.formatted} left / {item.budgetedAmount.formatted} assigned
                   </div>
-                  <div style={{ fontSize: "0.8rem", lineHeight: 1.35, color: isCrit ? "#fca5a5" : isCaut ? "#fde68a" : "var(--muted, #8e9e96)" }}>
+                  <div style={{ fontSize: "0.8rem", color: isCrit ? "#fca5a5" : isCaut ? "#fde68a" : "var(--muted)" }}>
                     {item.message}
                   </div>
                 </div>
@@ -664,12 +618,7 @@ export default function BudgetPage() {
         </Card>
       )}
 
-      <div className="row" style={{ gap: 8 }}>
-        {salary.length > 0 && (
-          <button className="btn" disabled={busy === "salary"} onClick={() => void previewIncome("salary")}>
-            Preview salary waterfall
-          </button>
-        )}
+      <div className="row" style={{ gap: 8, margin: "16px 0" }}>
         <button className="btn ghost" onClick={() => setShowRebalance((v) => !v)}>
           {showRebalance ? "Hide Rebalance" : "Roll with the punches (Rebalance envelopes)"}
         </button>
@@ -678,71 +627,39 @@ export default function BudgetPage() {
       {showRebalance && (
         <Reveal watch={showRebalance}>
           <Card title="Roll with the punches (Envelope rebalance)">
-            <p className="sentence">
-              Move money from an envelope with surplus or buffer to cover an overspent envelope. Total account balances remain completely unchanged.
-            </p>
-            <form className="stack" onSubmit={handleRebalance} style={{ marginTop: 12 }}>
+            <form className="stack" onSubmit={handleRebalance}>
               <div className="grid two">
-                <div>
-                  <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                    Move money from:
-                  </label>
+                <label>
+                  Move money from
                   <select value={fromEnvelopeId} onChange={(e) => setFromEnvelopeId(e.target.value)}>
                     {envelopes.map((e) => <option key={e.id} value={e.id}>{e.name} ({e.class})</option>)}
                   </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: "0.8rem", color: "var(--text-muted)", display: "block", marginBottom: 4 }}>
-                    To envelope:
-                  </label>
+                </label>
+                <label>
+                  To envelope
                   <select value={toEnvelopeId} onChange={(e) => setToEnvelopeId(e.target.value)}>
                     {envelopes.filter((e) => e.id !== fromEnvelopeId).map((e) => <option key={e.id} value={e.id}>{e.name} ({e.class})</option>)}
                   </select>
-                </div>
+                </label>
               </div>
               <div className="grid two">
-                <input
-                  value={rebalanceAmount}
-                  onChange={(e) => setRebalanceAmount(e.target.value)}
-                  placeholder="Amount to move"
-                  inputMode="decimal"
-                />
-                <input
-                  value={rebalanceNotes}
-                  onChange={(e) => setRebalanceNotes(e.target.value)}
-                  placeholder="Reason / notes (optional)"
-                />
+                <input value={rebalanceAmount} onChange={(e) => setRebalanceAmount(e.target.value)} placeholder={`Amount (${baseCurrency})`} inputMode="decimal" />
+                <input value={rebalanceNotes} onChange={(e) => setRebalanceNotes(e.target.value)} placeholder="Notes (optional)" />
               </div>
-              <button className="btn" type="submit" disabled={busy === "rebalance"}>
-                {busy === "rebalance" ? "Rebalancing…" : "Execute Zero-Sum Rebalance"}
-              </button>
+              <button className="btn" type="submit" disabled={busy === "rebalance"}>Execute Zero-Sum Rebalance</button>
             </form>
-          </Card>
-        </Reveal>
-      )}
-
-      {preview && (
-        <Reveal watch={preview.planName}>
-          <Card title={preview.planName}>
-            <p className="sentence">{preview.sentence}</p>
-            <ul>{preview.lines.map((line) => <li key={line.label}>{line.label}: {line.amount.formatted}</li>)}</ul>
-            {preview.canConfirm && <button className="btn" disabled={busy === "confirm"} onClick={() => void confirmIncome()}>Confirm and record planned movements</button>}
           </Card>
         </Reveal>
       )}
 
       <div className="grid two">
         {items.map((item) => {
-          const env = envelopes.find((e) => (item.envelopeId && e.id === item.envelopeId) || e.name.toLowerCase() === item.category.toLowerCase() || e.slug === item.category.toLowerCase());
+          const env = envelopes.find((e) => (item.envelopeId && e.id === item.envelopeId) || e.name.toLowerCase() === item.category.toLowerCase());
           return (
             <Card key={item.category} title={item.category}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
                 <span className={`badge ${item.status.toLowerCase()}`}>{item.status}</span>
-                {env && (
-                  <span style={{ fontSize: "0.75rem", color: "var(--muted, #8e9e96)" }}>
-                    {env.class}
-                  </span>
-                )}
+                {env && <span style={{ fontSize: "0.75rem", color: "var(--muted)" }}>{env.class}</span>}
               </div>
               <p className="sentence">{item.sentence}</p>
               <p className="lede">Actual {item.actual.formatted} · remaining {item.remaining.formatted} · {item.percentUsed}</p>
@@ -756,23 +673,16 @@ export default function BudgetPage() {
                 <button className="btn" type="submit" disabled={busy === item.category}>Save</button>
               </form>
               {env && (
-                <div className="row" style={{ marginTop: "0.75rem", justifyContent: "space-between", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "0.5rem" }}>
+                <div className="row" style={{ marginTop: "0.75rem", justifyContent: "space-between", borderTop: "1px solid var(--line)", paddingTop: "0.5rem" }}>
                   <button
                     type="button"
                     className="btn ghost"
-                    style={{ fontSize: "0.82rem", padding: "0.35rem 0.65rem" }}
-                    onClick={() => startEditEnvelope(env, item)}
+                    onClick={() => setEditingEnvelope({ id: env.id, name: env.name, class: env.class || "Spend", plannedAmount: item.budget.major != null ? String(item.budget.major) : "", purpose: env.purpose || "" })}
                   >
-                    ✏️ Edit
+                    Edit
                   </button>
-                  <button
-                    type="button"
-                    className="btn ghost"
-                    style={{ fontSize: "0.82rem", padding: "0.35rem 0.65rem", color: "#ef4444" }}
-                    disabled={busy === `delete-${env.id}`}
-                    onClick={() => void handleDeleteEnvelope(env)}
-                  >
-                    {busy === `delete-${env.id}` ? "Removing..." : "🗑️ Delete"}
+                  <button type="button" className="btn ghost" style={{ color: "var(--alert)" }} onClick={() => setEnvelopeToDelete(env)}>
+                    Delete
                   </button>
                 </div>
               )}
@@ -781,49 +691,228 @@ export default function BudgetPage() {
         })}
       </div>
 
-      {salary.length > 0 && (
-        <Card title="Salary allocation waterfall">
-          <table className="table">
-            <tbody>{salary.map((line) => <tr key={line.id}><td>{line.name}</td><td>{line.amount?.formatted ?? "UNKNOWN"}</td><td>{line.rule}</td></tr>)}</tbody>
-          </table>
+      {/* Dynamic Income Sources & Payday Waterfall */}
+      <div style={{ marginTop: 24 }}>
+        <Card title="Income Sources & Payday Schedule">
+          <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+            <p className="lede" style={{ margin: 0 }}>Configure your expected paychecks or retainers to power the 30/60/90-day forecast and payday allocation previews.</p>
+            <button className="btn ghost" onClick={() => setShowAddIncome((v) => !v)}>
+              {showAddIncome ? "Cancel" : "+ Add Income Source"}
+            </button>
+          </div>
+
+          {showAddIncome && (
+            <form className="stack" onSubmit={handleCreateIncomeSource} style={{ marginBottom: 16 }}>
+              <div className="grid three">
+                <label>Name *<input required placeholder="e.g. Monthly Salary" value={incomeForm.name} onChange={(e) => setIncomeForm({ ...incomeForm, name: e.target.value })} /></label>
+                <label>Expected Amount *<input type="number" step="any" required placeholder="4500" value={incomeForm.expectedAmount} onChange={(e) => setIncomeForm({ ...incomeForm, expectedAmount: e.target.value })} /></label>
+                <label>Currency
+                  <select value={incomeForm.currency} onChange={(e) => setIncomeForm({ ...incomeForm, currency: e.target.value })}>
+                    {POPULAR_CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="grid three">
+                <label>Expected Day (1–31)<input type="number" min="1" max="31" value={incomeForm.expectedDayOfMonth} onChange={(e) => setIncomeForm({ ...incomeForm, expectedDayOfMonth: e.target.value })} /></label>
+                <label>Reliability
+                  <select value={incomeForm.reliability} onChange={(e) => setIncomeForm({ ...incomeForm, reliability: e.target.value })}>
+                    <option value="Reliable">Reliable (Primary lifestyle)</option>
+                    <option value="Strategic">Strategic / Variable</option>
+                  </select>
+                </label>
+                <label>Deposit Account
+                  <select value={incomeForm.destinationAccountId} onChange={(e) => setIncomeForm({ ...incomeForm, destinationAccountId: e.target.value })}>
+                    <option value="">Select account</option>
+                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </label>
+              </div>
+              <button className="btn" type="submit" disabled={busy === "create-income"}>Save Income Source</button>
+            </form>
+          )}
+
+          {incomeSources.length === 0 ? (
+            <p className="lede">No income sources configured yet.</p>
+          ) : (
+            <table className="table">
+              <thead><tr><th>Source</th><th>Expected</th><th>Payday</th><th>Reliability</th><th>Actions</th></tr></thead>
+              <tbody>
+                {incomeSources.map((src) => (
+                  <tr key={src.id}>
+                    <td><strong>{src.name}</strong></td>
+                    <td>{src.expectedAmount.formatted}</td>
+                    <td>Day {src.expectedDayOfMonth}</td>
+                    <td><span className="badge">{src.reliability}</span></td>
+                    <td>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button className="btn ghost" disabled={busy === `preview-${src.slug}`} onClick={() => void handlePreviewIncome(src.slug)}>Preview Payday</button>
+                        <button className="btn ghost" style={{ color: "var(--alert)" }} onClick={async () => { await api.deleteIncomeSource(src.id); await load(); }}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </Card>
+      </div>
+
+      {preview && (
+        <Reveal watch={preview.slug}>
+          <Card title={preview.data.planName}>
+            <p className="sentence">{preview.data.sentence}</p>
+            <ul>{preview.data.lines.map((line) => <li key={line.label}>{line.label}: {line.amount.formatted}</li>)}</ul>
+            <div className="row" style={{ gap: 8 }}>
+              {preview.data.canConfirm && <button className="btn" disabled={busy === "confirm-income"} onClick={() => void handleConfirmIncome()}>Confirm & Record Income</button>}
+              <button className="btn ghost" onClick={() => setPreview(null)}>Close</button>
+            </div>
+          </Card>
+        </Reveal>
       )}
 
-      {family.length > 0 && (
-        <Card title="Family commitments vs one-off support">
-          {family.map((row) => (
+      {/* Subscriptions & Recurring Bills */}
+      <div style={{ marginTop: 16 }}>
+        <Card title="Subscriptions & Recurring Bills">
+          <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+            <p className="lede" style={{ margin: 0 }}>Track upcoming renewals so Cash Flow Forecast and funding alerts stay accurate.</p>
+            <button className="btn ghost" onClick={() => setShowAddSub((v) => !v)}>
+              {showAddSub ? "Cancel" : "+ Add Subscription"}
+            </button>
+          </div>
+
+          {showAddSub && (
+            <form className="stack" onSubmit={handleCreateSubscription} style={{ marginBottom: 16 }}>
+              <div className="grid three">
+                <label>Name *<input required placeholder="e.g. Spotify, Cloud Hosting" value={subForm.name} onChange={(e) => setSubForm({ ...subForm, name: e.target.value })} /></label>
+                <label>Amount *<input type="number" step="any" required placeholder="15.00" value={subForm.amount} onChange={(e) => setSubForm({ ...subForm, amount: e.target.value })} /></label>
+                <label>Currency
+                  <select value={subForm.currency} onChange={(e) => setSubForm({ ...subForm, currency: e.target.value })}>
+                    {POPULAR_CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="grid three">
+                <label>Payment Account *
+                  <select required value={subForm.paymentAccountId} onChange={(e) => setSubForm({ ...subForm, paymentAccountId: e.target.value })}>
+                    <option value="">Select account</option>
+                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </label>
+                <label>Next Billing Date<input type="date" value={subForm.nextBillingDate} onChange={(e) => setSubForm({ ...subForm, nextBillingDate: e.target.value })} /></label>
+                <label>Frequency
+                  <select value={subForm.frequency} onChange={(e) => setSubForm({ ...subForm, frequency: e.target.value })}>
+                    <option value="Monthly">Monthly</option>
+                    <option value="Yearly">Yearly</option>
+                    <option value="Weekly">Weekly</option>
+                  </select>
+                </label>
+              </div>
+              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input type="checkbox" checked={subForm.isBusiness} onChange={(e) => setSubForm({ ...subForm, isBusiness: e.target.checked })} style={{ width: "auto" }} />
+                <span>Business subscription</span>
+              </label>
+              <button className="btn" type="submit" disabled={busy === "create-sub"}>Save Subscription</button>
+            </form>
+          )}
+
+          {subscriptions.length === 0 ? (
+            <p className="lede">No active subscriptions recorded.</p>
+          ) : (
+            <table className="table">
+              <thead><tr><th>Name</th><th>Amount</th><th>Frequency</th><th>Next Billing</th><th>Actions</th></tr></thead>
+              <tbody>
+                {subscriptions.map((sub) => (
+                  <tr key={sub.id}>
+                    <td><strong>{sub.name}</strong> {sub.isBusiness && <span className="badge">Business</span>}</td>
+                    <td>{sub.amount.formatted}</td>
+                    <td>{sub.frequency}</td>
+                    <td>{sub.nextBillingDate}</td>
+                    <td>
+                      <button className="btn ghost" style={{ color: "var(--alert)" }} onClick={async () => { await api.deleteSubscription(sub.id); await load(); }}>Delete</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      </div>
+
+      {/* Family Support */}
+      <div style={{ marginTop: 16 }}>
+        <Card title="Family Commitments & Support">
+          <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+            <p className="lede" style={{ margin: 0 }}>Track recurring family stipends separately from one-off gifts.</p>
+            <button className="btn ghost" onClick={() => setShowAddFamily((v) => !v)}>
+              {showAddFamily ? "Cancel" : "+ Add Family Line"}
+            </button>
+          </div>
+          {showAddFamily && (
+            <form className="stack" onSubmit={handleCreateFamily} style={{ marginBottom: 14 }}>
+              <div className="grid three">
+                <input required placeholder="Recipient name" value={familyForm.name} onChange={(e) => setFamilyForm({ ...familyForm, name: e.target.value })} />
+                <input type="number" step="any" placeholder={`Monthly amount (${baseCurrency})`} value={familyForm.amount} onChange={(e) => setFamilyForm({ ...familyForm, amount: e.target.value })} />
+                <input placeholder="Purpose (e.g. Tuition, Allowance)" value={familyForm.purpose} onChange={(e) => setFamilyForm({ ...familyForm, purpose: e.target.value })} />
+              </div>
+              <button className="btn" type="submit" disabled={busy === "create-family"}>Save Family Recipient</button>
+            </form>
+          )}
+          {family.length === 0 ? (
+            <p className="lede">No family support commitments configured.</p>
+          ) : family.map((row) => (
             <div key={row.id} className="stack" style={{ marginBottom: 12 }}>
               <p className="sentence">{row.recipient} · {row.kind} · {row.amount.formatted} · {row.purpose}</p>
               {row.kind === "Recurring" && (
                 <form className="row" onSubmit={(event) => saveFamily(event, row)}>
-                  <input
-                    value={familyDrafts[row.id] ?? ""}
-                    onChange={(e) => setFamilyDrafts((current) => ({ ...current, [row.id]: e.target.value }))}
-                    inputMode="decimal"
-                    aria-label={`${row.recipient} amount`}
-                  />
+                  <input value={familyDrafts[row.id] ?? ""} onChange={(e) => setFamilyDrafts((c) => ({ ...c, [row.id]: e.target.value }))} inputMode="decimal" />
                   <button className="btn" type="submit" disabled={busy === row.id}>Save</button>
+                  <button className="btn ghost" type="button" style={{ color: "var(--alert)" }} onClick={async () => { await api.deleteFamilyRecipient(row.id); await load(); }}>Delete</button>
                 </form>
               )}
             </div>
           ))}
-          <p className="lede">Changing a family amount updates the plan. It does not move money between accounts.</p>
         </Card>
-      )}
+      </div>
 
       {calendar.length > 0 && (
-        <Card title="This month on the calendar">
-          {calendar.map((item) => (
-            <p key={item.date + item.title}>{item.date} — {item.title} {item.amount?.formatted ?? ""}</p>
-          ))}
-        </Card>
+        <div style={{ marginTop: 16 }}>
+          <Card title="This month's cash-flow calendar">
+            <table className="table">
+              <tbody>
+                {calendar.map((c, idx) => (
+                  <tr key={`${c.date}-${c.title}-${idx}`}>
+                    <td>{c.date}</td>
+                    <td>{c.title}</td>
+                    <td><span className="badge">{c.kind}</span></td>
+                    <td>{c.amount?.formatted ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+        </div>
       )}
 
       {rules.length > 0 && (
-        <Card title="Rules">
-          {rules.map((rule) => <p key={rule.id}><strong>{rule.title}.</strong> {rule.action} {rule.control}</p>)}
-        </Card>
+        <div style={{ marginTop: 16 }}>
+          <Card title="Active financial discipline rules">
+            {rules.map((r) => (
+              <p key={r.id} className="sentence"><strong>{r.title}.</strong> {r.action} ({r.control})</p>
+            ))}
+          </Card>
+        </div>
       )}
+
+      <ConfirmModal
+        open={envelopeToDelete !== null}
+        title={`Delete "${envelopeToDelete?.name ?? ""}"?`}
+        message="If transactions are linked to this envelope, it will be safely archived. Otherwise it will be permanently deleted."
+        confirmLabel="Remove Envelope"
+        danger
+        busy={busy === `delete-${envelopeToDelete?.id}`}
+        onConfirm={() => void confirmDeleteEnvelope()}
+        onCancel={() => setEnvelopeToDelete(null)}
+      />
     </Shell>
   );
 }

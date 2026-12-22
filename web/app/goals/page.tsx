@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { Shell, Card, MoneyView } from "@/components/ui";
+import { Shell, Card, MoneyView, ConfirmModal } from "@/components/ui";
 import { api } from "@/lib/api";
 import { failMessage } from "@/lib/feedback";
 import type { Account, Goal } from "@/lib/types";
@@ -13,6 +13,7 @@ export default function GoalsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteGoal, setConfirmDeleteGoal] = useState<Goal | null>(null);
 
   // Create Goal State
   const [showAddGoal, setShowAddGoal] = useState(false);
@@ -123,12 +124,12 @@ export default function GoalsPage() {
   }
 
   async function handleDeleteGoal(goal: Goal) {
-    if (!confirm(`Are you sure you want to remove the "${goal.name}" goal?`)) return;
     setError(null);
     setMessage(null);
     setBusyId(`delete-${goal.id}`);
     try {
       await api.deleteGoal(goal.id);
+      setConfirmDeleteGoal(null);
       await load();
       setMessage(`Goal "${goal.name}" was removed.`);
     } catch (err) {
@@ -520,7 +521,7 @@ export default function GoalsPage() {
                   className="btn ghost"
                   style={{ fontSize: "0.82rem", padding: "0.35rem 0.65rem", color: "#ef4444" }}
                   disabled={busyId === `delete-${goal.id}`}
-                  onClick={() => void handleDeleteGoal(goal)}
+                  onClick={() => setConfirmDeleteGoal(goal)}
                 >
                   {busyId === `delete-${goal.id}` ? "Removing..." : "🗑️ Delete"}
                 </button>
@@ -529,6 +530,17 @@ export default function GoalsPage() {
           );
         })}
       </div>
+
+      <ConfirmModal
+        open={confirmDeleteGoal != null}
+        title="Delete Financial Goal"
+        message={confirmDeleteGoal ? `Are you sure you want to remove "${confirmDeleteGoal.name}"? Linked accounts and transactions will not be affected.` : ""}
+        confirmLabel="Delete Goal"
+        danger
+        busy={confirmDeleteGoal != null && busyId === `delete-${confirmDeleteGoal.id}`}
+        onCancel={() => setConfirmDeleteGoal(null)}
+        onConfirm={() => { if (confirmDeleteGoal) void handleDeleteGoal(confirmDeleteGoal); }}
+      />
     </Shell>
   );
 }

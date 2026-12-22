@@ -1,15 +1,16 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { Shell, Card, MoneyView, Reveal } from "@/components/ui";
+import { Shell, Card, MoneyView, Reveal, ConfirmModal } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
 import { api } from "@/lib/api";
 import { failMessage } from "@/lib/feedback";
-import { formatMinorUnits } from "@/lib/currency";
+import { formatMinorUnits, POPULAR_CURRENCIES } from "@/lib/currency";
 import type { Account, Reconciliation } from "@/lib/types";
 
-function formatRecon(minor: number | null | undefined, ccy?: string) {
+function formatRecon(minor: number | null | undefined, ccy: string) {
   if (minor == null) return "UNKNOWN";
-  return formatMinorUnits(minor, ccy ?? "USD");
+  return formatMinorUnits(minor, ccy);
 }
 
 function today() {
@@ -19,12 +20,14 @@ function today() {
 type BalanceKind = "opening" | "current";
 
 export default function AccountsPage() {
+  const { baseCurrency } = useBaseCurrency();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [recon, setRecon] = useState<Reconciliation | null>(null);
   const [amount, setAmount] = useState("");
   const [asOf, setAsOf] = useState(today);
   const [target, setTarget] = useState<Account | null>(null);
   const [kind, setKind] = useState<BalanceKind>("current");
+  const [pendingDelete, setPendingDelete] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -33,12 +36,21 @@ export default function AccountsPage() {
   const [newAccName, setNewAccName] = useState("");
   const [newAccInst, setNewAccInst] = useState("");
   const [newAccRole, setNewAccRole] = useState("DailySpending");
-  const [newAccCcy, setNewAccCcy] = useState("USD");
+  const [newAccCcy, setNewAccCcy] = useState(baseCurrency);
   const [newAccBalance, setNewAccBalance] = useState("");
   const [newAccJob, setNewAccJob] = useState("");
 
-  async function load() { setAccounts(await api.accounts()); }
-  useEffect(() => { void load().catch((err) => setError(failMessage(err))); }, []);
+  useEffect(() => {
+    setNewAccCcy(baseCurrency);
+  }, [baseCurrency]);
+
+  async function load() {
+    setAccounts(await api.accounts());
+  }
+
+  useEffect(() => {
+    void load().catch((err) => setError(failMessage(err)));
+  }, []);
 
   function startEntry(account: Account, next: BalanceKind) {
     setTarget(account);
@@ -58,7 +70,7 @@ export default function AccountsPage() {
         institution: newAccInst.trim() || newAccName.trim(),
         role: newAccRole,
         currency: newAccCcy,
-        initialBalance: newAccBalance ? parseFloat(newAccBalance) : 0,
+        initialBalance: newAccBalance !== "" ? parseFloat(newAccBalance) : undefined,
         job: newAccJob.trim() || undefined
       });
       setShowCreateModal(false);
@@ -75,12 +87,14 @@ export default function AccountsPage() {
     }
   }
 
-  async function deleteAccount(acc: Account) {
-    if (!confirm(`Are you sure you want to remove or archive "${acc.name}"?`)) return;
+  async function confirmDeleteAccount() {
+    if (!pendingDelete) return;
+    const acc = pendingDelete;
     setError(null);
     setBusy(acc.id);
     try {
       await api.deleteAccountById(acc.id);
+      setPendingDelete(null);
       await load();
       setMessage(`${acc.name} was removed/archived.`);
     } catch (err) {
@@ -99,10 +113,10 @@ export default function AccountsPage() {
     try {
       await api.snapshot(target.id, {
         amount: Number(amount),
-        currency: target.latestBalance?.currencyCode ?? "USD",
+        currency: target.currency || baseCurrency,
         asOf,
         provenance: "Confirmed",
-        notes: kind === "opening" ? "Opening balance entered on Accounts." : "Entered in the Accounts screen.",
+        notes: kind === "opening" ? "Opening balance entered on Accounts." : "Verified current balance on Accounts.",
         source: kind === "opening" ? "opening" : "manual"
       });
       const accountId = target.id;
@@ -137,7 +151,7 @@ export default function AccountsPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem", marginBottom: "0.5rem" }}>
         <div>
           <h1>Which account should hold what?</h1>
-          <p className="lede">Each account has one job. Reconciliation checks the ledger against the bank app. UNKNOWN means that figure has not been entered — it is not being guessed.</p>
+          <p className="lede">Each account has one job. Reconciliation checks the ledger against your bank app. UNKNOWN means that figure has not been entered — it is never guessed.</p>
         </div>
         <button
           className="btn"
@@ -152,51 +166,49 @@ export default function AccountsPage() {
         <Card title="Add a New Financial Account">
           <form className="stack" onSubmit={saveNewAccount}>
             <div className="grid two" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Account Name *</label>
+              <label>
+                Account Name *
                 <input
                   required
                   placeholder="e.g. Chase Checking, Revolut EUR, Cash"
                   value={newAccName}
                   onChange={(e) => setNewAccName(e.target.value)}
                 />
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Bank / Institution</label>
+              </label>
+              <label>
+                Bank / Institution
                 <input
                   placeholder="e.g. JPMorgan Chase, Barclays, Revolut"
                   value={newAccInst}
                   onChange={(e) => setNewAccInst(e.target.value)}
                 />
-              </div>
+              </label>
             </div>
 
             <div className="grid three" style={{ gap: "1rem" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Account Role</label>
+              <label>
+                Account Role
                 <select value={newAccRole} onChange={(e) => setNewAccRole(e.target.value)}>
                   <option value="DailySpending">Daily Spending & Bills (Checking)</option>
                   <option value="SavingsVault">Savings Vault (Emergency / Safe Reserve)</option>
-                  <option value="StrategicBuffer">Strategic Buffer (Sinking Funds / Irregular)</option>
+                  <option value="GoalVault">Goal Vault (Sinking / Target Fund)</option>
+                  <option value="StrategicBuffer">Strategic Buffer (Operating / Irregular)</option>
+                  <option value="Clearing">Clearing Account (Salary Hub)</option>
                   <option value="CashOnHand">Cash On Hand (Physical Wallet)</option>
                   <option value="BusinessCard">Business / Commercial Account</option>
                   <option value="InvestmentBroker">Investment / Brokerage</option>
                 </select>
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Currency</label>
+              </label>
+              <label>
+                Currency
                 <select value={newAccCcy} onChange={(e) => setNewAccCcy(e.target.value)}>
-                  <option value="USD">USD ($)</option>
-                  <option value="EUR">EUR (€)</option>
-                  <option value="GBP">GBP (£)</option>
-                  <option value="NGN">NGN (₦)</option>
-                  <option value="USDT">USDT (₮)</option>
-                  <option value="CAD">CAD ($)</option>
-                  <option value="AUD">AUD ($)</option>
+                  {POPULAR_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>{c.code} ({c.symbol})</option>
+                  ))}
                 </select>
-              </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Initial Balance</label>
+              </label>
+              <label>
+                Opening Balance ({newAccCcy})
                 <input
                   type="number"
                   step="any"
@@ -204,21 +216,21 @@ export default function AccountsPage() {
                   value={newAccBalance}
                   onChange={(e) => setNewAccBalance(e.target.value)}
                 />
-              </div>
+              </label>
             </div>
 
-            <div>
-              <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Account Purpose & Job</label>
+            <label>
+              Account Purpose & Job
               <input
                 placeholder="e.g. Day-to-day debit card spending, groceries and utilities"
                 value={newAccJob}
                 onChange={(e) => setNewAccJob(e.target.value)}
               />
-            </div>
+            </label>
 
             <div className="row" style={{ marginTop: "0.5rem" }}>
               <button className="btn" type="submit" disabled={busy === "create"}>
-                {busy === "create" ? "Saving..." : "Create Account"}
+                {busy === "create" ? "Saving…" : "Create Account"}
               </button>
               <button className="btn ghost" type="button" onClick={() => setShowCreateModal(false)}>Cancel</button>
             </div>
@@ -228,70 +240,98 @@ export default function AccountsPage() {
 
       {message && <p className="sentence">{message}</p>}
       {error && <p className="error">{error}</p>}
+
+      {accounts.length === 0 && !showCreateModal && (
+        <Card title="No Accounts Yet">
+          <p className="sentence">Add your real checking, savings, business, or multi-currency accounts to begin tracking your ledger.</p>
+          <button className="btn" onClick={() => setShowCreateModal(true)}>+ Add Your First Account</button>
+        </Card>
+      )}
+
       <div className="stack">
-        {accounts.map((account) => (
-          <div key={account.id}>
-            <Card title={account.name}>
-              <div className="row">
-                <span className={`badge ${account.health.toLowerCase()}`}>{account.health}</span>
-                <span className="badge">{account.reconciliationStatus}</span>
-              </div>
-              {account.latestBalance
-                ? <MoneyView money={account.latestBalance} />
-                : <p className="sentence">UNKNOWN. Enter the current balance.</p>}
-              <p className="sentence">{account.healthSentence}</p>
-              <p className="lede">{account.job} Do not put: {account.doNotPutHere}</p>
-              <div className="row">
-                <button className="btn ghost" disabled={busy === account.id} onClick={() => void showReconciliation(account.id)}>Show reconciliation</button>
-                <button className="btn ghost" onClick={() => startEntry(account, "opening")}>Enter opening balance</button>
-                <button className="btn ghost" onClick={() => startEntry(account, "current")}>Enter current balance</button>
-                <button className="btn ghost" style={{ color: "#ef4444", marginLeft: "auto" }} onClick={() => void deleteAccount(account)}>Remove</button>
-              </div>
-            </Card>
-            {target?.id === account.id && (
-              <Reveal watch={`${target.id}-${kind}`}>
-                <Card title={kind === "opening" ? `Opening balance for ${target.name}` : `Confirm ${target.name}`}>
-                  <p className="lede">{kind === "opening"
-                    ? "What this account held when you started the ledger, from a statement or the bank app on that date."
-                    : "What the bank app shows now. This is the actual closing figure."}</p>
-                  <form className="stack" onSubmit={saveSnapshot}>
-                    <input value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={kind === "opening" ? "Opening balance" : "Current balance"} />
-                    <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
-                    <button className="btn" type="submit" disabled={busy === "snapshot"}>Save as confirmed</button>
-                  </form>
-                </Card>
-              </Reveal>
-            )}
-            {recon?.accountId === account.id && (
-              <Reveal watch={recon.accountId + recon.status + String(recon.openingMinor) + String(recon.actualMinor)}>
-                <Card title={`${recon.accountName} reconciliation`}>
-                  <span className={`badge ${recon.status.toLowerCase()}`}>{recon.status}</span>
-                  <p className="sentence">{recon.sentence}</p>
-                  <p className="lede">This is a check, not a balance. Expected closing is opening plus recorded movements. Difference is actual minus expected.</p>
-                  <table className="table">
-                    <tbody>
-                      <tr><td>Opening — start of the ledger</td><td>{formatRecon(recon.openingMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Inflows — money recorded in</td><td>{formatRecon(recon.inflowsMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Outflows — money recorded out</td><td>{formatRecon(recon.outflowsMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Fees — recorded charges</td><td>{formatRecon(recon.feesMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Adjustments — recorded corrections</td><td>{formatRecon(recon.adjustmentsMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Expected closing — opening plus those movements</td><td>{formatRecon(recon.expectedClosingMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Actual — current balance you entered</td><td>{formatRecon(recon.actualMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                      <tr><td>Difference — actual minus expected</td><td>{formatRecon(recon.differenceMinor, target?.latestBalance?.currency ?? target?.latestBalance?.currencyCode)}</td></tr>
-                    </tbody>
-                  </table>
-                  {recon.status === "Incomplete" && (
-                    <div className="row" style={{ marginTop: 12 }}>
-                      <button className="btn ghost" onClick={() => startEntry(account, "opening")}>Enter opening balance</button>
-                      <button className="btn ghost" onClick={() => startEntry(account, "current")}>Enter current balance</button>
-                    </div>
-                  )}
-                </Card>
-              </Reveal>
-            )}
-          </div>
-        ))}
+        {accounts.map((account) => {
+          const reconCcy = recon?.currency || account.currency || baseCurrency;
+          return (
+            <div key={account.id}>
+              <Card title={`${account.name} (${account.currency})`}>
+                <div className="row">
+                  <span className={`badge ${account.health.toLowerCase()}`}>{account.health}</span>
+                  <span className="badge">{account.reconciliationStatus}</span>
+                  <span className="badge">{account.role}</span>
+                </div>
+                {account.latestBalance
+                  ? <MoneyView money={account.latestBalance} />
+                  : <p className="sentence">UNKNOWN. Enter the current balance.</p>}
+                <p className="sentence">{account.healthSentence}</p>
+                <p className="lede">{account.job}{account.doNotPutHere ? ` Do not put: ${account.doNotPutHere}` : ""}</p>
+                <div className="row">
+                  <button className="btn ghost" disabled={busy === account.id} onClick={() => void showReconciliation(account.id)}>Show reconciliation</button>
+                  <button className="btn ghost" onClick={() => startEntry(account, "opening")}>Enter opening balance</button>
+                  <button className="btn ghost" onClick={() => startEntry(account, "current")}>Enter current balance</button>
+                  <button className="btn ghost" style={{ color: "var(--alert)", marginLeft: "auto" }} onClick={() => setPendingDelete(account)}>Remove</button>
+                </div>
+              </Card>
+
+              {target?.id === account.id && (
+                <Reveal watch={`${target.id}-${kind}`}>
+                  <Card title={kind === "opening" ? `Opening balance for ${target.name} (${target.currency})` : `Confirm ${target.name} (${target.currency})`}>
+                    <p className="lede">{kind === "opening"
+                      ? "What this account held when you started the ledger, from a statement or bank app on that date."
+                      : "What the bank app shows right now. This is the actual closing figure used for reconciliation."}</p>
+                    <form className="stack" onSubmit={saveSnapshot}>
+                      <input type="number" step="any" required value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={kind === "opening" ? "Opening balance" : "Current balance"} />
+                      <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+                      <div className="row">
+                        <button className="btn" type="submit" disabled={busy === "snapshot"}>Save as confirmed</button>
+                        <button className="btn ghost" type="button" onClick={() => setTarget(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  </Card>
+                </Reveal>
+              )}
+
+              {recon?.accountId === account.id && (
+                <Reveal watch={recon.accountId + recon.status + String(recon.openingMinor) + String(recon.actualMinor)}>
+                  <Card title={`${recon.accountName} reconciliation`}>
+                    <span className={`badge ${recon.status.toLowerCase()}`}>{recon.status}</span>
+                    <p className="sentence">{recon.sentence}</p>
+                    <p className="lede">Expected closing is opening plus recorded movements. Difference is actual minus expected.</p>
+                    <table className="table">
+                      <tbody>
+                        <tr><td>Opening — start of the ledger</td><td>{formatRecon(recon.openingMinor, reconCcy)}</td></tr>
+                        <tr><td>Inflows — money recorded in</td><td>{formatRecon(recon.inflowsMinor, reconCcy)}</td></tr>
+                        <tr><td>Outflows — money recorded out</td><td>{formatRecon(recon.outflowsMinor, reconCcy)}</td></tr>
+                        <tr><td>Fees — recorded charges</td><td>{formatRecon(recon.feesMinor, reconCcy)}</td></tr>
+                        <tr><td>Adjustments — recorded corrections</td><td>{formatRecon(recon.adjustmentsMinor, reconCcy)}</td></tr>
+                        <tr><td>Expected closing — opening plus movements</td><td>{formatRecon(recon.expectedClosingMinor, reconCcy)}</td></tr>
+                        <tr><td>Actual — current balance you verified</td><td>{formatRecon(recon.actualMinor, reconCcy)}</td></tr>
+                        <tr><td>Difference — actual minus expected</td><td>{formatRecon(recon.differenceMinor, reconCcy)}</td></tr>
+                      </tbody>
+                    </table>
+                    {recon.status === "Incomplete" && (
+                      <div className="row" style={{ marginTop: 12 }}>
+                        <button className="btn ghost" onClick={() => startEntry(account, "opening")}>Enter opening balance</button>
+                        <button className="btn ghost" onClick={() => startEntry(account, "current")}>Enter current balance</button>
+                      </div>
+                    )}
+                  </Card>
+                </Reveal>
+              )}
+            </div>
+          );
+        })}
       </div>
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title={`Remove "${pendingDelete?.name ?? ""}"?`}
+        message="If this account has recorded transactions, it will be safely archived. Otherwise it will be permanently deleted."
+        confirmLabel="Remove Account"
+        danger
+        busy={busy === pendingDelete?.id}
+        onConfirm={() => void confirmDeleteAccount()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </Shell>
   );
 }

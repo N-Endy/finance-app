@@ -1,35 +1,20 @@
 namespace FinanceOS.Domain;
 
-public enum Currency
-{
-    Ngn = 1,
-    Usd = 2,
-    Gbp = 3,
-    Eur = 4,
-    Usdt = 5
-}
-
 /// <summary>
-/// Money stored in minor units (kobo or cents). Never use floating point for amounts.
+/// Money stored in minor units (cents/kobo/pence). Never use floating point for amounts.
 /// </summary>
-public readonly record struct Money(long MinorUnits, Currency Currency)
+public readonly record struct Money(long MinorUnits, CurrencyCode Currency)
 {
     public const int Scale = 100;
 
     public decimal Major => MinorUnits / (decimal)Scale;
 
-    public static Money Zero(Currency currency) => new(0, currency);
+    public static Money Zero(CurrencyCode currency) => new(0, currency);
 
-    public static Money NgnFromMajor(decimal naira) =>
-        new(ToMinor(naira), Currency.Ngn);
-
-    public static Money UsdFromMajor(decimal dollars) =>
-        new(ToMinor(dollars), Currency.Usd);
-
-    public static Money FromMajor(decimal major, Currency currency) =>
+    public static Money FromMajor(decimal major, CurrencyCode currency) =>
         new(ToMinor(major), currency);
 
-    public static Money ParseMajor(string text, Currency currency)
+    public static Money ParseMajor(string text, CurrencyCode currency)
     {
         if (!decimal.TryParse(text, System.Globalization.NumberStyles.Number,
                 System.Globalization.CultureInfo.InvariantCulture, out var major))
@@ -82,19 +67,7 @@ public readonly record struct Money(long MinorUnits, Currency Currency)
         return left.MinorUnits <= right.MinorUnits;
     }
 
-    public string Format()
-    {
-        var symbol = Currency switch
-        {
-            Currency.Ngn => "₦",
-            Currency.Usd => "$",
-            Currency.Gbp => "£",
-            Currency.Eur => "€",
-            Currency.Usdt => "₮",
-            _ => ""
-        };
-        return $"{symbol}{Major.ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture)}";
-    }
+    public string Format() => Currency.Format(Major);
 
     public override string ToString() => Format();
 

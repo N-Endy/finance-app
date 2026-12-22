@@ -14,6 +14,7 @@ export type Money = {
 export type Reconciliation = {
   accountId: string;
   accountName: string;
+  currency?: string;
   openingMinor: number | null;
   inflowsMinor: number;
   outflowsMinor: number;
@@ -55,6 +56,7 @@ export type UnassignedCash = {
 };
 
 export type Dashboard = {
+  baseCurrency: string;
   netWorth: Money;
   liquidCash: Money;
   investments: Money;
@@ -70,29 +72,167 @@ export type Dashboard = {
   spendable: Money;
   spendableSentence: string;
   thisMonth: {
-    income: Money; expenses: Money; savings: Money; investments: Money;
-    familySupport: Money; careerBusiness: Money; betting: Money; transfers: Money;
+    income: Money;
+    expenses: Money;
+    savings: Money;
+    investments: Money;
+    familySupport: Money;
+    careerBusiness: Money;
+    betting: Money;
+    transfers: Money;
   };
   actionRequired: string[];
   unknowns: { text: string; href: string }[];
-  hasLegacyDemoData?: boolean;
 };
 
-export type Explain = { metric: string; sentence: string; formula: string; lines: { label: string; amount: Money; note?: string | null }[]; result: Money };
-export type Account = { id: string; slug: string; name: string; institution: string; role: string; job: string; doNotPutHere: string; health: string; healthSentence: string; latestBalance?: Money | null; reconciliationStatus: string };
-export type Transaction = { id: string; date: string; type: string; accountId: string; accountName: string; amount: Money; fee: Money; category: string; description: string; isBusiness: boolean; isTransfer: boolean; isVoided: boolean; isBetting: boolean };
-export type Preview = { proposed?: Record<string, unknown> | null; summary: string; questions: string[]; balanceImpacts: string[]; budgetImpacts: string[]; canCommit: boolean };
-export type Goal = { id: string; slug: string; name: string; kind: string; target: Money; current: Money; progressSentence: string; monthly: Money; isAspiration: boolean; deadline?: string | null; requiredMonthly?: Money | null; projectedCompletion?: string | null; fundingAccountId?: string | null };
-export type Envelope = { id: string; slug: string; name: string; class: string; purpose: string; useRule: string };
-export type BudgetItem = { category: string; budget: Money; actual: Money; remaining: Money; percentUsed: string; status: string; sentence: string; envelopeId?: string | null };
+export type Explain = {
+  metric: string;
+  sentence: string;
+  formula: string;
+  lines: { label: string; amount: Money; note?: string | null }[];
+  result: Money;
+};
+
+export type Account = {
+  id: string;
+  slug: string;
+  name: string;
+  institution: string;
+  role: string;
+  currency: string;
+  job: string;
+  doNotPutHere: string;
+  health: string;
+  healthSentence: string;
+  latestBalance?: Money | null;
+  reconciliationStatus: string;
+};
+
+export type Category = {
+  id: string;
+  slug: string;
+  name: string;
+  envelopeId?: string | null;
+  isBusiness: boolean;
+  isFamily: boolean;
+  isBetting: boolean;
+  isTransfer: boolean;
+};
+
+export type Transaction = {
+  id: string;
+  date: string;
+  type: string;
+  accountId: string;
+  accountName: string;
+  counterpartyAccountId?: string | null;
+  amount: Money;
+  fee: Money;
+  currency: string;
+  categoryId?: string | null;
+  category: string;
+  envelopeId?: string | null;
+  description: string;
+  merchant?: string | null;
+  notes?: string | null;
+  tags?: string | null;
+  isBusiness: boolean;
+  isRecurring: boolean;
+  isTransfer: boolean;
+  isVoided: boolean;
+  isBetting: boolean;
+};
+
+export type Preview = {
+  proposed?: Record<string, unknown> | null;
+  summary: string;
+  questions: string[];
+  balanceImpacts: string[];
+  budgetImpacts: string[];
+  canCommit: boolean;
+};
+
+export type Goal = {
+  id: string;
+  slug: string;
+  name: string;
+  kind: string;
+  target: Money;
+  current: Money;
+  progressSentence: string;
+  monthly: Money;
+  isAspiration: boolean;
+  deadline?: string | null;
+  requiredMonthly?: Money | null;
+  projectedCompletion?: string | null;
+  fundingAccountId?: string | null;
+};
+
+export type Envelope = {
+  id: string;
+  slug: string;
+  name: string;
+  class: string;
+  purpose: string;
+  useRule: string;
+};
+
+export type BudgetItem = {
+  category: string;
+  budget: Money;
+  actual: Money;
+  remaining: Money;
+  percentUsed: string;
+  status: string;
+  sentence: string;
+  envelopeId?: string | null;
+};
+
+export type IncomeSource = {
+  id: string;
+  slug: string;
+  name: string;
+  expectedAmount: Money;
+  expectedDayOfMonth: number;
+  reliability: string;
+  destinationAccountId?: string | null;
+  rule: string;
+  isActive: boolean;
+};
+
+export type AllocationLine = {
+  id: string;
+  sortOrder: number;
+  name: string;
+  kind: string;
+  amount?: Money | null;
+  percent?: number | null;
+  envelopeId?: string | null;
+  destinationAccountId?: string | null;
+  goalId?: string | null;
+  actualChargeKey?: string | null;
+  rule: string;
+};
+
+export type AllocationPlan = {
+  id: string;
+  incomeSourceId?: string | null;
+  name: string;
+  isActive: boolean;
+  lines: AllocationLine[];
+};
+
 export type Holding = {
   id: string;
+  slug: string;
   name: string;
+  currency: string;
   amount: Money;
   liquidity: string;
   purpose: string;
   statusNote: string;
   isExpectedReceivable: boolean;
+  accountId?: string | null;
   unitsHeld?: number | null;
   costBasisMajor?: number | null;
   currentUnitPrice?: number | null;
@@ -100,18 +240,66 @@ export type Holding = {
   assetClass?: string | null;
   unrealizedPnLMajor?: number | null;
 };
-export type ExchangeRate = { from: string; to: string; rate: number; asOf: string; source: string };
-export type MoneyMapNode = { id: string; label: string; kind: string; amount?: Money | null; purpose: string; whenToUse: string; ifSpent: string; children: string[] };
+
+export type ExchangeRate = {
+  from: string;
+  to: string;
+  rate: number;
+  asOf: string;
+  source: string;
+};
+
+export type MoneyMapNode = {
+  id: string;
+  label: string;
+  kind: string;
+  amount?: Money | null;
+  purpose: string;
+  whenToUse: string;
+  ifSpent: string;
+  children: string[];
+};
+
 export type ActionItem = { id: string; forDate: string; title: string; detail: string; state: string };
 export type AlertItem = { priority: string; message: string };
 export type CalendarItem = { date: string; title: string; kind: string; amount?: Money | null };
-export type Subscription = { id: string; name: string; amount: Money; frequency: string; nextBillingDate: string; category: string; isBusiness: boolean; isActive: boolean };
-export type Report = { name: string; period: string; summary: string; lines: { label: string; amount: Money; note?: string | null }[] };
+
+export type Subscription = {
+  id: string;
+  name: string;
+  amount: Money;
+  frequency: string;
+  paymentAccountId: string;
+  nextBillingDate: string;
+  category: string;
+  isBusiness: boolean;
+  isActive: boolean;
+};
+
+export type RecurringItem = {
+  id: string;
+  name: string;
+  dayOfMonth: number;
+  amount?: Money | null;
+  kind: string;
+  accountId?: string | null;
+  envelopeId?: string | null;
+  isActive: boolean;
+};
+
+export type Report = {
+  name: string;
+  period: string;
+  summary: string;
+  lines: { label: string; amount: Money; note?: string | null }[];
+};
+
 export type Business = {
   id?: string;
   slug?: string;
   name: string;
   description?: string | null;
+  currency: string;
   revenue: Money;
   expenses: Money;
   net: Money;
@@ -120,11 +308,13 @@ export type Business = {
   isActive?: boolean;
   lines: { category: string; amount: Money }[];
 };
+
 export type Liability = {
   id: string;
   slug: string;
   name: string;
   lender: string;
+  currency: string;
   principal: Money;
   balance: Money;
   interestRatePercent: number;
@@ -134,9 +324,11 @@ export type Liability = {
   notes?: string | null;
   isActive: boolean;
 };
+
 export type CounterpartyLoan = {
   id: string;
   borrowerName: string;
+  currency: string;
   amount: Money;
   balanceRemaining: Money;
   lentDate: string;
@@ -145,15 +337,42 @@ export type CounterpartyLoan = {
   notes?: string | null;
   isActive: boolean;
 };
-export type Assistant = { question: string; answer: string; evidence: { label: string; amount: Money; note?: string | null }[]; usedEstimate: boolean; missingFacts: string[] };
-export type Settings = { displayName: string; opayAllowance: Money; watchPercent: number; warningPercent: number; overBudgetPercent: number; businessReinvestPercent: number; businessPersonalPercent: number; familyLines: { id: string; name: string; recurringAmount?: Money | null; purpose: string; isRecurring: boolean }[]; hasMoved: boolean };
+
+export type Assistant = {
+  question: string;
+  answer: string;
+  evidence: { label: string; amount: Money; note?: string | null }[];
+  usedEstimate: boolean;
+  missingFacts: string[];
+};
+
+export type Settings = {
+  displayName: string;
+  baseCurrency: string;
+  monthlyAllowance?: Money | null;
+  watchPercent: number;
+  warningPercent: number;
+  overBudgetPercent: number;
+  businessReinvestPercent: number;
+  businessPersonalPercent: number;
+  taxReservePercent: number;
+  taxSchedule: string;
+  nextTaxDeadline?: string | null;
+  familyLines: { id: string; name: string; recurringAmount?: Money | null; purpose: string; isRecurring: boolean }[];
+};
+
 export type Rule = { id: string; code: string; title: string; action: string; control: string; isActive: boolean };
 export type Violation = { id: string; rule: string; message: string; date: string; isOpen: boolean };
-export type Pension = { balance: Money; sentence: string };
+export type Pension = { balance: Money; employee?: Money | null; employer?: Money | null; sentence: string };
 export type Retirement = { sentence: string; scenarios: { name: string; sentence: string; futureValue?: Money | null }[] };
 export type FamilyRow = { id: string; recipient: string; date: string; amount: Money; kind: string; purpose: string };
-export type AllocationLine = { id: string; sortOrder: number; name: string; kind: string; amount?: Money | null; rule: string };
-export type IncomePreview = { planName: string; lines: { label: string; amount: Money; note?: string | null }[]; remainder?: Money | null; sentence: string; canConfirm: boolean };
+export type IncomePreview = {
+  planName: string;
+  lines: { label: string; amount: Money; note?: string | null }[];
+  remainder?: Money | null;
+  sentence: string;
+  canConfirm: boolean;
+};
 
 export type SpendingVelocity = {
   allowedBurnPerDayRemaining: Money;
@@ -200,6 +419,7 @@ export type FixedAsset = {
   id: string;
   name: string;
   category: string;
+  currency: string;
   purchasePrice: Money;
   currentValuation: Money;
   purchaseDate: string;
@@ -217,7 +437,6 @@ export type EnvelopeRebalance = {
   notes?: string | null;
 };
 
-// AI Co-Pilot Types
 export type AiEnvelopeRecommendation = {
   envelopeId: string;
   envelopeName: string;
@@ -267,7 +486,7 @@ export type EnvelopeBurnRadarItem = {
   dailyBurnRate: number;
   daysRemainingInCycle: number;
   projectedDaysToDepletion: number | null;
-  status: "OK" | "Caution" | "Critical";
+  status: "OnTrack" | "Caution" | "Critical";
   message: string;
 };
 
@@ -278,14 +497,12 @@ export type BurnVelocityRadar = {
   overallAssessment: string;
 };
 
-// Household Collaboration Types
 export type HouseholdMember = {
   userId: string;
   displayName: string;
   email: string;
   role: "Owner" | "Partner" | "Member";
-  joinedAt: string;
-  avatarUrl?: string | null;
+  joinedAtUtc: string;
 };
 
 export type HouseholdWorkspace = {
@@ -300,10 +517,9 @@ export type HouseholdWorkspace = {
 export type HouseholdInviteResult = {
   token: string;
   inviteLink: string;
-  expiresAt: string;
+  expiresAtUtc: string;
 };
 
-// Phase 4: 30/60/90-Day Cash Flow Forecasting & Runway Radar
 export type DayForecastPoint = {
   dayOffset: number;
   date: string;
@@ -336,7 +552,6 @@ export type CashFlowForecast = {
   strategicInsights: string[];
 };
 
-// Phase 5: Debt Payoff Engine & Tax Reserve Vault
 export type DebtPayoffStep = {
   liabilityId: string;
   liabilityName: string;
@@ -349,7 +564,7 @@ export type DebtPayoffStep = {
 };
 
 export type DebtStrategyResult = {
-  strategyName: "Snowball" | "Avalanche";
+  strategyName: "Snowball" | "Avalanche" | "None";
   totalMonthsToDebtFree: number;
   debtFreeDate: string;
   totalInterestPaid: Money;
@@ -372,6 +587,7 @@ export type DebtPayoffSimulation = {
 export type TaxReserveStatus = {
   grossBusinessRevenueYtd: Money;
   targetReservePercent: number;
+  taxSchedule: string;
   targetTaxReserveRequired: Money;
   currentTaxVaultBalance: Money;
   reserveShortfallOrSurplus: Money;
@@ -380,4 +596,3 @@ export type TaxReserveStatus = {
   daysUntilDeadline: number;
   actionableGuidance: string;
 };
-

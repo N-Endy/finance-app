@@ -3,27 +3,44 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
+import { useBaseCurrency } from "@/components/currency-context";
+import { POPULAR_CURRENCIES } from "@/lib/currency";
 import type { AuthStatus } from "@/lib/types";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { setBaseCurrency } = useBaseCurrency();
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [mode, setMode] = useState<"login" | "register">("login");
-  
+  const [nextPath, setNextPath] = useState<string | null>(null);
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [baseCurrency, setBaseCurrency] = useState("USD");
+  const [baseCurrency, setSelectedBaseCurrency] = useState("USD");
   const [archetype, setArchetype] = useState("zero_based");
-  
+
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    let targetNext: string | null = null;
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const rawNext = params.get("next");
+      if (rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")) {
+        targetNext = rawNext;
+        setNextPath(rawNext);
+      }
+    }
+
     void api.me().then((me: AuthStatus) => {
       setStatus(me);
       if (me.authenticated) {
-        if (!me.onboardingCompleted) {
+        if (me.baseCurrency) setBaseCurrency(me.baseCurrency);
+        if (targetNext) {
+          router.replace(targetNext);
+        } else if (!me.onboardingCompleted) {
           router.replace("/onboarding");
         } else {
           router.replace("/");
@@ -32,7 +49,7 @@ export default function LoginPage() {
         setMode("register");
       }
     });
-  }, [router]);
+  }, [router, setBaseCurrency]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -40,39 +57,35 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
+      let res: AuthStatus | undefined;
       if (status?.needsSetup) {
-        const res = await api.setup({
-          displayName: name || "User",
-          email,
-          password,
-          baseCurrency,
-          archetype
-        }) as AuthStatus | undefined;
-        if (!res?.onboardingCompleted) {
-          router.replace("/onboarding");
-        } else {
-          router.replace("/");
-        }
-      } else if (mode === "register") {
-        const res = await api.register({
+        res = await api.setup({
           displayName: name || "User",
           email,
           password,
           baseCurrency,
           archetype
         });
-        if (!res.onboardingCompleted) {
-          router.replace("/onboarding");
-        } else {
-          router.replace("/");
-        }
+      } else if (mode === "register") {
+        res = await api.register({
+          displayName: name || "User",
+          email,
+          password,
+          baseCurrency,
+          archetype
+        });
       } else {
-        const res = await api.login({ email, password });
-        if (!res.onboardingCompleted) {
-          router.replace("/onboarding");
-        } else {
-          router.replace("/");
-        }
+        res = await api.login({ email, password });
+      }
+
+      if (res?.baseCurrency) setBaseCurrency(res.baseCurrency);
+
+      if (nextPath) {
+        router.replace(nextPath);
+      } else if (!res?.onboardingCompleted) {
+        router.replace("/onboarding");
+      } else {
+        router.replace("/");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -87,7 +100,7 @@ export default function LoginPage() {
         <div className="card auth-card stack" style={{ maxWidth: "440px", width: "100%", padding: "2.5rem", textAlign: "center" }}>
           <h1 style={{ fontSize: "1.85rem", fontWeight: 700, letterSpacing: "-0.03em", margin: 0 }}>Finance OS</h1>
           <p className="lede" style={{ fontSize: "0.95rem", color: "var(--muted)", marginTop: "0.4rem" }}>
-            Give every dollar, pound, or naira a job.
+            Give every unit of currency a job.
           </p>
           <div style={{ marginTop: "2rem", opacity: 0.6, fontSize: "0.9rem" }}>Loading financial workspace…</div>
         </div>
@@ -98,12 +111,12 @@ export default function LoginPage() {
   const isSetup = status.needsSetup;
 
   return (
-    <div className="auth" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: "1.5rem" }}>
+    <main className="auth" id="main-content" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: "1.5rem" }}>
       <div className="card auth-card stack" style={{ maxWidth: "440px", width: "100%", padding: "2rem" }}>
         <div style={{ textAlign: "center", marginBottom: "0.5rem" }}>
           <h1 style={{ fontSize: "1.85rem", fontWeight: 700, letterSpacing: "-0.03em", margin: 0 }}>Finance OS</h1>
           <p className="lede" style={{ fontSize: "0.95rem", color: "var(--muted)", marginTop: "0.4rem" }}>
-            Give every dollar, pound, or naira a job.
+            Global multi-currency financial operating system.
           </p>
         </div>
 
@@ -120,8 +133,8 @@ export default function LoginPage() {
                 cursor: "pointer",
                 fontWeight: 600,
                 fontSize: "0.85rem",
-                background: mode === "login" ? "var(--bg-elevated, #16241e)" : "transparent",
-                color: mode === "login" ? "var(--fg, #fff)" : "var(--muted, #8e9e96)"
+                background: mode === "login" ? "#16241e" : "transparent",
+                color: mode === "login" ? "#fff" : "var(--muted)"
               }}
             >
               Sign In
@@ -137,8 +150,8 @@ export default function LoginPage() {
                 cursor: "pointer",
                 fontWeight: 600,
                 fontSize: "0.85rem",
-                background: mode === "register" ? "var(--bg-elevated, #16241e)" : "transparent",
-                color: mode === "register" ? "var(--fg, #fff)" : "var(--muted, #8e9e96)"
+                background: mode === "register" ? "#16241e" : "transparent",
+                color: mode === "register" ? "#fff" : "var(--muted)"
               }}
             >
               Create Account
@@ -148,33 +161,33 @@ export default function LoginPage() {
 
         <form onSubmit={submit} className="stack" style={{ gap: "1rem" }}>
           {(mode === "register" || isSetup) && (
-            <div>
-              <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Full Name</label>
+            <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: 0 }}>
+              Full Name
               <input
                 type="text"
-                placeholder="Jane Doe"
+                placeholder="Alex Morgan"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
-                style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.1)", background: "rgba(0,0,0,0.2)", color: "#fff" }}
+                style={{ marginTop: "0.3rem" }}
               />
-            </div>
+            </label>
           )}
 
-          <div>
-            <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Email Address</label>
+          <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: 0 }}>
+            Email Address
             <input
               type="email"
               placeholder="you@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.1)", background: "rgba(0,0,0,0.2)", color: "#fff" }}
+              style={{ marginTop: "0.3rem" }}
             />
-          </div>
+          </label>
 
-          <div>
-            <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Password</label>
+          <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: 0 }}>
+            Password
             <input
               type="password"
               placeholder="At least 10 characters"
@@ -182,69 +195,52 @@ export default function LoginPage() {
               onChange={(e) => setPassword(e.target.value)}
               minLength={10}
               required
-              style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.1)", background: "rgba(0,0,0,0.2)", color: "#fff" }}
+              style={{ marginTop: "0.3rem" }}
             />
-          </div>
+          </label>
 
           {(mode === "register" || isSetup) && (
             <>
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Primary Base Currency</label>
-                <select
-                  value={baseCurrency}
-                  onChange={(e) => setBaseCurrency(e.target.value)}
-                  style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.1)", background: "rgba(10,20,15,0.9)", color: "#fff" }}
-                >
-                  <option value="USD">USD ($) - US Dollar</option>
-                  <option value="EUR">EUR (€) - Euro</option>
-                  <option value="GBP">GBP (£) - British Pound</option>
-                  <option value="NGN">NGN (₦) - Nigerian Naira</option>
-                  <option value="USDT">USDT (₮) - Tether USD</option>
+              <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: 0 }}>
+                Primary Base Currency
+                <select value={baseCurrency} onChange={(e) => setSelectedBaseCurrency(e.target.value)} style={{ marginTop: "0.3rem" }}>
+                  {POPULAR_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} ({c.symbol}) — {c.name}
+                    </option>
+                  ))}
                 </select>
-              </div>
+              </label>
 
-              <div>
-                <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.3rem" }}>Financial Framework</label>
-                <select
-                  value={archetype}
-                  onChange={(e) => setArchetype(e.target.value)}
-                  style={{ width: "100%", padding: "0.75rem", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.1)", background: "rgba(10,20,15,0.9)", color: "#fff" }}
-                >
-                  <option value="zero_based">Zero-Based Budgeting (Give Every Money a Job)</option>
+              <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: 0 }}>
+                Financial Framework
+                <select value={archetype} onChange={(e) => setArchetype(e.target.value)} style={{ marginTop: "0.3rem" }}>
+                  <option value="zero_based">Zero-Based Budgeting (Give Every Unit a Job)</option>
                   <option value="fifty_thirty_twenty">50 / 30 / 20 Framework (Needs, Wants, Savings)</option>
-                  <option value="solopreneur">Solopreneur & Freelance (Biz, Tax & Runway)</option>
-                  <option value="blank">Blank Slate (Custom Configuration)</option>
+                  <option value="solopreneur">Solopreneur &amp; Freelance (Business, Tax &amp; Runway)</option>
+                  <option value="blank">Blank Canvas (Custom Configuration)</option>
                 </select>
-              </div>
+              </label>
             </>
           )}
 
-          {error && (
-            <p className="error" style={{ color: "#ef4444", fontSize: "0.85rem", background: "rgba(239,68,68,0.1)", padding: "0.6rem 0.8rem", borderRadius: "6px", margin: 0 }}>
-              {error}
-            </p>
-          )}
+          {error && <p className="error" style={{ margin: 0 }}>{error}</p>}
 
-          <button
-            className="btn"
-            type="submit"
-            disabled={loading}
-            style={{ width: "100%", padding: "0.85rem", cursor: "pointer", fontWeight: 600, marginTop: "0.5rem" }}
-          >
-            {loading ? "Please wait..." : isSetup ? "Complete Setup" : mode === "register" ? "Create Universal Account" : "Sign In"}
+          <button className="btn" type="submit" disabled={loading} style={{ width: "100%", padding: "0.85rem", fontWeight: 600, marginTop: "0.5rem" }}>
+            {loading ? "Please wait…" : isSetup ? "Create Workspace" : mode === "register" ? "Create Account" : "Sign In"}
           </button>
 
           {!isSetup && (
             <div style={{ textAlign: "center", fontSize: "0.85rem", color: "var(--muted)" }}>
               {mode === "login" ? (
-                <span>New to Finance OS? <button type="button" onClick={() => setMode("register")} style={{ background: "none", border: "none", color: "var(--accent, #10b981)", cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Create account</button></span>
+                <span>New to Finance OS? <button type="button" onClick={() => setMode("register")} style={{ background: "none", border: "none", color: "var(--accent)", cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Create account</button></span>
               ) : (
-                <span>Already have an account? <button type="button" onClick={() => setMode("login")} style={{ background: "none", border: "none", color: "var(--accent, #10b981)", cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Sign in</button></span>
+                <span>Already have an account? <button type="button" onClick={() => setMode("login")} style={{ background: "none", border: "none", color: "var(--accent)", cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Sign in</button></span>
               )}
             </div>
           )}
         </form>
       </div>
-    </div>
+    </main>
   );
 }

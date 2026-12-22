@@ -18,6 +18,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
     LoadDotEnv(builder.Environment.ContentRootPath);
     LoadDotEnv(Directory.GetCurrentDirectory());
 }
+
 var listenPort = Environment.GetEnvironmentVariable("PORT");
 if (!string.IsNullOrWhiteSpace(listenPort))
 {
@@ -28,6 +29,10 @@ var connection = Environment.GetEnvironmentVariable("FINANCEOS_CONNECTION")
                  ?? Environment.GetEnvironmentVariable("DATABASE_URL")
                  ?? builder.Configuration.GetConnectionString("Finance")
                  ?? "Data Source=financeos.db";
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUser, CurrentUser>();
+builder.Services.AddScoped<ITenantContext, TenantContext>();
 
 builder.Services.AddDbContext<FinanceDbContext>(options =>
 {
@@ -44,6 +49,7 @@ builder.Services.AddDbContext<FinanceDbContext>(options =>
         options.UseSqlite(connection);
     }
 });
+
 builder.Services.AddHttpClient<OpenAiLedgerClient>(client =>
 {
     var baseUrl = Environment.GetEnvironmentVariable("OPENAI_BASE_URL");
@@ -52,24 +58,41 @@ builder.Services.AddHttpClient<OpenAiLedgerClient>(client =>
     client.BaseAddress = new Uri(url);
     client.Timeout = TimeSpan.FromSeconds(20);
 });
+
 builder.Services.AddHttpClient<FxRateClient>(client =>
 {
     client.BaseAddress = new Uri("https://open.er-api.com/");
     client.Timeout = TimeSpan.FromSeconds(10);
 });
-builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<ICurrentUser, CurrentUser>();
+
+// Modular Bounded Services
+builder.Services.AddScoped<TenantAccessor>();
+builder.Services.AddScoped<AccountMetricsHelper>();
 builder.Services.AddScoped<IBankStatementParserService, BankStatementParserService>();
-builder.Services.AddScoped<FinanceOsService>();
+builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<AccountLedgerService>();
+builder.Services.AddScoped<BudgetPlanningService>();
+builder.Services.AddScoped<WealthService>();
+builder.Services.AddScoped<BusinessTaxService>();
+builder.Services.AddScoped<DebtService>();
+builder.Services.AddScoped<ForecastInsightsService>();
+builder.Services.AddScoped<HouseholdService>();
+builder.Services.AddScoped<AssistantService>();
+builder.Services.AddScoped<DataPortabilityService>();
 builder.Services.AddScoped<DomainExceptionFilter>();
+
 builder.Services.AddSingleton<IPasswordHasher<Owner>, PasswordHasher<Owner>>();
 builder.Services.AddSingleton<IAccountFeed, ManualAccountFeed>();
+
 builder.Services.AddControllers().AddJsonOptions(o =>
 {
     o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    o.JsonSerializerOptions.Converters.Add(new CurrencyCodeJsonConverter());
 });
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOpenApi();
+
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
@@ -91,22 +114,24 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         };
     });
 builder.Services.AddAuthorization();
+
 builder.Services.AddRateLimiter(options =>
 {
     options.AddFixedWindowLimiter("login", limiter =>
     {
         limiter.Window = TimeSpan.FromMinutes(1);
-        limiter.PermitLimit = 8;
+        limiter.PermitLimit = 12;
         limiter.QueueLimit = 0;
     });
     options.AddFixedWindowLimiter("assistant", limiter =>
     {
         limiter.Window = TimeSpan.FromMinutes(1);
-        limiter.PermitLimit = 20;
+        limiter.PermitLimit = 25;
         limiter.QueueLimit = 0;
     });
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 });
+
 var extraOrigins = (Environment.GetEnvironmentVariable("FINANCEOS_WEB_ORIGINS") ?? "")
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 builder.Services.AddCors(options =>
@@ -123,13 +148,48 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<FinanceDbContext>();
-    await DatabaseMigrator.EnsureSchemaUpToDateAsync(db);
+    if (db.Database.IsRelational())
+    {
+        var unpooled = Environment.GetEnvironmentVariable("DATABASE_URL_UNPOOLED");
+        if (IsPostgres(connection) && !string.IsNullOrWhiteSpace(unpooled) && IsPostgres(unpooled))
+        {
+            var ddlOpts = new DbContextOptionsBuilder<FinanceDbContext>()
+                .UseNpgsql(NormalizePostgres(unpooled))
+                .Options;
+            await using var ddlDb = new FinanceDbContext(ddlOpts);
+            if (ddlDb.Database.GetMigrations().Any())
+                await ddlDb.Database.MigrateAsync();
+            else
+                await ddlDb.Database.EnsureCreatedAsync();
+        }
+        else if (db.Database.GetMigrations().Any())
+        {
+            await db.Database.MigrateAsync();
+        }
+        else
+        {
+            await db.Database.EnsureCreatedAsync();
+        }
+    }
+    else
+    {
+        await db.Database.EnsureCreatedAsync();
+    }
 }
+
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    await next();
+});
 
 app.MapOpenApi();
 app.UseCors("web");
 app.UseRateLimiter();
 app.UseAuthentication();
+app.UseMiddleware<TenantResolutionMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
 app.MapGet("/api/v1/health", () => Results.Ok(new { ok = true, service = "FinanceOS" }));

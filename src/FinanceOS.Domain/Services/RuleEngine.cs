@@ -8,25 +8,29 @@ public static class RuleEngine
 {
     public static IReadOnlyList<RuleCheck> EvaluateTransaction(
         LedgerTransaction tx,
-        string? categorySlug,
-        string? accountSlug,
-        string? envelopeSlug)
+        Category? category,
+        FinancialAccount? account,
+        Envelope? envelope)
     {
         var checks = new List<RuleCheck>();
 
-        if (categorySlug == "betting" || envelopeSlug == "betting")
+        if (category is { IsBetting: true } || string.Equals(envelope?.Slug, "betting", StringComparison.OrdinalIgnoreCase))
         {
             checks.Add(new RuleCheck(
                 "betting",
-                "Betting expense was recorded against a zero-allocation category.",
+                "Gambling / betting expense was recorded against a zero-allocation rule.",
                 true));
         }
 
-        if (accountSlug?.Contains("emergency", StringComparison.OrdinalIgnoreCase) == true && tx.Type is TransactionType.Expense or TransactionType.Withdrawal)
+        var isEmergencyAccount = account is not null &&
+            (account.Slug.Contains("emergency", StringComparison.OrdinalIgnoreCase)
+             || account.Name.Contains("emergency", StringComparison.OrdinalIgnoreCase));
+
+        if (isEmergencyAccount && tx.Type is TransactionType.Expense or TransactionType.Withdrawal)
         {
             var purpose = (tx.Description + " " + tx.Notes).ToLowerInvariant();
-            var nonEmergency = purpose.Contains("bet") || purpose.Contains("date") || purpose.Contains("shop")
-                            || purpose.Contains("holiday") || purpose.Contains("lifestyle");
+            var nonEmergency = purpose.Contains("bet") || purpose.Contains("dining") || purpose.Contains("shop")
+                            || purpose.Contains("holiday") || purpose.Contains("vacation") || purpose.Contains("lifestyle");
             if (nonEmergency)
             {
                 checks.Add(new RuleCheck(
@@ -49,6 +53,6 @@ public static class RuleEngine
 
     public static RuleCheck LifestyleOnSecondary(bool lifestyleDependsOnSecondary) =>
         new("income",
-            "Lifestyle expenses should be funded from predictable primary income. Secondary revenue is strategic.",
+            "Lifestyle expenses should be funded from predictable primary income. Irregular or strategic revenue should remain quarantined.",
             lifestyleDependsOnSecondary);
 }

@@ -13,7 +13,8 @@ public static class AssistantEngine
         long amountMinor,
         long spendableMinor,
         long remainingSpendBudgetMinor,
-        bool spendableKnown)
+        bool spendableKnown,
+        CurrencyCode currency)
     {
         if (!spendableKnown)
         {
@@ -26,8 +27,8 @@ public static class AssistantEngine
         {
             return new AssistantAnswer(
                 "Can I afford this purchase?",
-                $"This {Money.FromMajor(amountMinor / 100m, Currency.Ngn)} purchase fits inside actually spendable money of {Money.FromMajor(spendableMinor / 100m, Currency.Ngn)}. Remaining planned spending after that would be {Money.FromMajor((remainingSpendBudgetMinor - amountMinor) / 100m, Currency.Ngn)}.",
-                [Line("Actually spendable", spendableMinor), Line("Purchase", amountMinor)],
+                $"This {Money.FromMajor(amountMinor / 100m, currency)} purchase fits inside actually spendable money of {Money.FromMajor(spendableMinor / 100m, currency)}. Remaining planned spending after that would be {Money.FromMajor((remainingSpendBudgetMinor - amountMinor) / 100m, currency)}.",
+                [Line("Actually spendable", spendableMinor, currency), Line("Purchase", amountMinor, currency)],
                 false,
                 []);
         }
@@ -36,28 +37,28 @@ public static class AssistantEngine
         {
             return new AssistantAnswer(
                 "Can I afford this purchase?",
-                $"Actually spendable cash is only {Money.FromMajor(spendableMinor / 100m, Currency.Ngn)}. The purchase could fit the remaining planned spending envelopes ({Money.FromMajor(remainingSpendBudgetMinor / 100m, Currency.Ngn)}), but that money already has a job. Confirm which envelope you want to reduce.",
-                [Line("Actually spendable", spendableMinor), Line("Remaining planned spending", remainingSpendBudgetMinor)],
+                $"Actually spendable cash is only {Money.FromMajor(spendableMinor / 100m, currency)}. The purchase could fit the remaining planned spending envelopes ({Money.FromMajor(remainingSpendBudgetMinor / 100m, currency)}), but that money already has a job. Confirm which envelope you want to reduce.",
+                [Line("Actually spendable", spendableMinor, currency), Line("Remaining planned spending", remainingSpendBudgetMinor, currency)],
                 false,
                 []);
         }
 
         return new AssistantAnswer(
             "Can I afford this purchase?",
-            $"This {Money.FromMajor(amountMinor / 100m, Currency.Ngn)} purchase is larger than actually spendable money and larger than remaining planned spending. Paying for it would take money from another job.",
-            [Line("Actually spendable", spendableMinor), Line("Remaining planned spending", remainingSpendBudgetMinor)],
+            $"This {Money.FromMajor(amountMinor / 100m, currency)} purchase is larger than actually spendable money and larger than remaining planned spending. Paying for it would take money from another job.",
+            [Line("Actually spendable", spendableMinor, currency), Line("Remaining planned spending", remainingSpendBudgetMinor, currency)],
             false,
             []);
     }
 
-    public static AssistantAnswer WeekendSpend(long remainingSpendMinor, int remainingDaysInMonth)
+    public static AssistantAnswer WeekendSpend(long remainingSpendMinor, int remainingDaysInMonth, CurrencyCode currency)
     {
         if (remainingDaysInMonth <= 0)
         {
             return new AssistantAnswer(
                 "How much can I safely spend this weekend?",
-                $"You have {Money.FromMajor(remainingSpendMinor / 100m, Currency.Ngn)} left in spend envelopes. The month is at its end, so treat that as the ceiling.",
-                [Line("Remaining spend envelopes", remainingSpendMinor)],
+                $"You have {Money.FromMajor(remainingSpendMinor / 100m, currency)} left in spend envelopes. The month is at its end, so treat that as the ceiling.",
+                [Line("Remaining spend envelopes", remainingSpendMinor, currency)],
                 false,
                 []);
         }
@@ -65,8 +66,8 @@ public static class AssistantEngine
         var weekendShare = remainingSpendMinor * 2 / remainingDaysInMonth;
         return new AssistantAnswer(
             "How much can I safely spend this weekend?",
-            $"ESTIMATE based on spreading remaining spend envelopes evenly: about {Money.FromMajor(weekendShare / 100m, Currency.Ngn)} over two days. Remaining planned spending this month is {Money.FromMajor(remainingSpendMinor / 100m, Currency.Ngn)}.",
-            [Line("Remaining spend envelopes", remainingSpendMinor)],
+            $"ESTIMATE based on spreading remaining spend envelopes evenly: about {Money.FromMajor(weekendShare / 100m, currency)} over two days. Remaining planned spending this month is {Money.FromMajor(remainingSpendMinor / 100m, currency)}.",
+            [Line("Remaining spend envelopes", remainingSpendMinor, currency)],
             true,
             []);
     }
@@ -79,6 +80,6 @@ public static class AssistantEngine
     private static AssistantAnswer Missing(string question, string answer, IReadOnlyList<string> missing) =>
         new(question, answer, [], false, missing);
 
-    private static ExplainLine Line(string label, long amount) =>
-        new(label, amount, Currency.Ngn, Provenance.Confirmed, null);
+    private static ExplainLine Line(string label, long amount, CurrencyCode currency) =>
+        new(label, amount, currency, Provenance.Confirmed, null);
 }

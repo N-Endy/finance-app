@@ -9,23 +9,27 @@ public sealed record MoneyDto(
     string Formatted,
     string ProvenanceLabel,
     DateOnly? AsOf,
-    string? Needed)
+    string? Needed,
+    string? Note = null)
 {
     public string Currency => CurrencyCode;
     public string Provenance => ProvenanceLabel;
 
-    public static MoneyDto Of(long minor, Domain.Currency ccy, Domain.Provenance source, DateOnly? asOf = null, string? needed = null) =>
-        new(minor, minor / 100m, ccy.ToString().ToUpperInvariant(),
+    public static MoneyDto Of(long minor, Domain.CurrencyCode ccy, Domain.Provenance source, DateOnly? asOf = null, string? needed = null, string? note = null) =>
+        new(minor, minor / 100m, ccy.Value,
             Domain.Money.FromMajor(minor / 100m, ccy).Format(),
-            Snake(source), asOf, needed);
+            Snake(source), asOf, needed, note);
 
-    public static MoneyDto Unknown(string needed, Domain.Currency ccy = Domain.Currency.Ngn) =>
-        new(null, null, ccy.ToString().ToUpperInvariant(), "UNKNOWN", "unknown", null, needed);
+    public static MoneyDto Unknown(string needed, Domain.CurrencyCode? ccy = null)
+    {
+        var code = ccy ?? Domain.CurrencyCode.Usd;
+        return new(null, null, code.Value, "UNKNOWN", "unknown", null, needed, null);
+    }
 
-    public static MoneyDto Estimate(long minor, Domain.Currency ccy, string note, DateOnly? asOf = null) =>
-        new(minor, minor / 100m, ccy.ToString().ToUpperInvariant(),
+    public static MoneyDto Estimate(long minor, Domain.CurrencyCode ccy, string note, DateOnly? asOf = null) =>
+        new(minor, minor / 100m, ccy.Value,
             "ESTIMATE " + Domain.Money.FromMajor(minor / 100m, ccy).Format(),
-            "estimate", asOf, note);
+            "estimate", asOf, note, null);
 
     private static string Snake(Domain.Provenance source) => source switch
     {
@@ -34,17 +38,21 @@ public sealed record MoneyDto(
     };
 }
 
+// Auth & Account Lifecycle
 public sealed record AuthStatusDto(
     bool NeedsSetup,
     bool Authenticated,
     string? DisplayName,
     string? Email = null,
-    string? BaseCurrency = "NGN",
-    bool OnboardingCompleted = true);
+    string? BaseCurrency = "USD",
+    bool OnboardingCompleted = false);
+
 public sealed record SetupRequest(string DisplayName, string Email, string Password, string? BaseCurrency = "USD", string? Archetype = null);
 public sealed record RegisterRequest(string DisplayName, string Email, string Password, string? BaseCurrency = "USD", string? Archetype = null);
 public sealed record LoginRequest(string Email, string Password);
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
+// Onboarding
 public sealed record OnboardingTemplateDto(
     string Key,
     string Name,
@@ -59,6 +67,7 @@ public sealed record ApplyOnboardingRequest(
     decimal InitialBalance = 0,
     string? PrimaryAccountName = null);
 
+// Zero-Based Payday Assignment & AI Co-Pilot
 public sealed record BatchEnvelopeAssignItem(
     Guid EnvelopeId,
     decimal Amount,
@@ -122,6 +131,7 @@ public sealed record BurnVelocityRadarDto(
     IReadOnlyList<EnvelopeBurnRadarItem> Items,
     string OverallAssessment);
 
+// Household Collaboration
 public sealed record HouseholdMemberDto(
     Guid UserId,
     string DisplayName,
@@ -137,22 +147,20 @@ public sealed record HouseholdWorkspaceDto(
     IReadOnlyList<HouseholdMemberDto> Members,
     string? ActiveInviteToken);
 
-public sealed record HouseholdInviteRequest(
-    string? Role = "Partner");
+public sealed record HouseholdInviteRequest(string? Role = "Partner");
 
 public sealed record HouseholdInviteResultDto(
     string Token,
     string InviteLink,
     DateTime ExpiresAtUtc);
 
-public sealed record HouseholdJoinRequest(
-    string Token);
+public sealed record HouseholdJoinRequest(string Token);
 
 public sealed record HouseholdJoinResultDto(
     bool Success,
     string Message);
 
-// Phase 4: 30/60/90-Day Cash Flow Forecasting & Runway Radar DTOs
+// 30/60/90-Day Cash Flow Forecasting & Runway Radar
 public sealed record DayForecastPoint(
     int DayOffset,
     DateOnly Date,
@@ -163,7 +171,7 @@ public sealed record DayForecastPoint(
 public sealed record ForecastCommitmentItem(
     DateOnly Date,
     string Description,
-    string Type, // "Income" | "Bill" | "Debt" | "Subscription"
+    string Type,
     MoneyDto Amount,
     string? Category);
 
@@ -172,7 +180,7 @@ public sealed record CashFlowForecastDto(
     MoneyDto MonthlyBurnRate,
     int? RunwayDays,
     decimal? RunwayMonths,
-    string RunwayStatus, // "Infinite" | "Healthy" | "Caution" | "Critical"
+    string RunwayStatus,
     DayForecastPoint Forecast30Days,
     DayForecastPoint Forecast60Days,
     DayForecastPoint Forecast90Days,
@@ -182,7 +190,7 @@ public sealed record CashFlowForecastDto(
     IReadOnlyList<ForecastCommitmentItem> UpcomingCommitments,
     IReadOnlyList<string> StrategicInsights);
 
-// Phase 5: Debt Payoff Engine & Tax Reserve Vault DTOs
+// Debt Payoff Engine & Tax Reserve Vault
 public sealed record DebtPayoffStepDto(
     Guid LiabilityId,
     string LiabilityName,
@@ -194,7 +202,7 @@ public sealed record DebtPayoffStepDto(
     MoneyDto TotalInterestPaid);
 
 public sealed record DebtStrategyResultDto(
-    string StrategyName, // "Snowball" | "Avalanche"
+    string StrategyName,
     int TotalMonthsToDebtFree,
     DateOnly DebtFreeDate,
     MoneyDto TotalInterestPaid,
@@ -215,6 +223,7 @@ public sealed record DebtPayoffSimulationDto(
 public sealed record TaxReserveStatusDto(
     MoneyDto GrossBusinessRevenueYtd,
     decimal TargetReservePercent,
+    string TaxSchedule,
     MoneyDto TargetTaxReserveRequired,
     MoneyDto CurrentTaxVaultBalance,
     MoneyDto ReserveShortfallOrSurplus,
@@ -223,12 +232,19 @@ public sealed record TaxReserveStatusDto(
     int DaysUntilDeadline,
     string ActionableGuidance);
 
+public sealed record UpdateTaxSettingsRequest(
+    decimal TargetReservePercent,
+    string TaxSchedule,
+    DateOnly? NextTaxDeadline = null);
+
+// Accounts, Envelopes, Categories & Transactions
 public sealed record AccountDto(
     Guid Id,
     string Slug,
     string Name,
     string Institution,
     string Role,
+    string Currency,
     string Job,
     string DoNotPutHere,
     string Health,
@@ -256,6 +272,16 @@ public sealed record UpdateAccountRequest(
     string? DoNotPutHere = null,
     bool IsActive = true);
 
+public sealed record CategoryDto(
+    Guid Id,
+    string Slug,
+    string Name,
+    Guid? EnvelopeId,
+    bool IsBusiness,
+    bool IsFamily,
+    bool IsBetting,
+    bool IsTransfer);
+
 public sealed record CreateEnvelopeRequest(
     string Name,
     string Class,
@@ -282,10 +308,16 @@ public sealed record TransactionDto(
     Guid? CounterpartyAccountId,
     MoneyDto Amount,
     MoneyDto Fee,
+    string Currency,
+    Guid? CategoryId,
     string Category,
+    Guid? EnvelopeId,
     string Description,
     string? Merchant,
+    string? Notes,
+    string? Tags,
     bool IsBusiness,
+    bool IsRecurring,
     bool IsTransfer,
     bool IsVoided,
     bool IsBetting);
@@ -297,7 +329,7 @@ public sealed record TransactionWriteRequest(
     Guid? CounterpartyAccountId,
     decimal Amount,
     decimal Fee,
-    string Currency,
+    string? Currency,
     Guid? CategoryId,
     Guid? EnvelopeId,
     Guid? GoalId,
@@ -318,7 +350,9 @@ public sealed record PreviewDto(
     IReadOnlyList<string> BudgetImpacts,
     bool CanCommit);
 
+// Dashboard & Explainability
 public sealed record DashboardDto(
+    string BaseCurrency,
     MoneyDto NetWorth,
     MoneyDto LiquidCash,
     MoneyDto Investments,
@@ -335,8 +369,7 @@ public sealed record DashboardDto(
     string SpendableSentence,
     ThisMonthDto ThisMonth,
     IReadOnlyList<string> ActionRequired,
-    IReadOnlyList<UnknownFactDto> Unknowns,
-    bool HasLegacyDemoData = false);
+    IReadOnlyList<UnknownFactDto> Unknowns);
 
 public sealed record UnknownFactDto(string Text, string Href);
 
@@ -361,6 +394,64 @@ public sealed record ExplainLineDto(string Label, MoneyDto Amount, string? Note)
 
 public sealed record EnvelopeDto(Guid Id, string Slug, string Name, string Class, string Purpose, string UseRule);
 
+// Dynamic Income Sources & Allocation Plans
+public sealed record IncomeSourceDto(
+    Guid Id,
+    string Slug,
+    string Name,
+    MoneyDto ExpectedAmount,
+    int ExpectedDayOfMonth,
+    string Reliability,
+    Guid? DestinationAccountId,
+    string Rule,
+    bool IsActive);
+
+public sealed record IncomeSourceWriteRequest(
+    string Name,
+    decimal ExpectedAmount,
+    string? Currency,
+    int ExpectedDayOfMonth,
+    string Reliability,
+    Guid? DestinationAccountId,
+    string? Rule);
+
+public sealed record AllocationLineDto(
+    Guid Id,
+    int SortOrder,
+    string Name,
+    string Kind,
+    MoneyDto? Amount,
+    decimal? Percent,
+    Guid? EnvelopeId,
+    Guid? DestinationAccountId,
+    Guid? GoalId,
+    string? ActualChargeKey,
+    string Rule);
+
+public sealed record AllocationLineWriteRequest(
+    string Name,
+    string Kind,
+    decimal? Amount,
+    decimal? Percent,
+    Guid? EnvelopeId,
+    Guid? DestinationAccountId,
+    Guid? GoalId,
+    string? ActualChargeKey,
+    string? Rule);
+
+public sealed record AllocationPlanDto(
+    Guid Id,
+    Guid? IncomeSourceId,
+    string Name,
+    bool IsActive,
+    IReadOnlyList<AllocationLineDto> Lines);
+
+public sealed record AllocationPlanWriteRequest(
+    string Name,
+    Guid? IncomeSourceId,
+    IReadOnlyList<AllocationLineWriteRequest> Lines);
+
+// Goals & Holdings
 public sealed record CreateGoalRequest(
     string Name,
     string? Kind = null,
@@ -381,18 +472,31 @@ public sealed record UpdateGoalRequest(
     bool? IsActive = null);
 
 public sealed record GoalDto(
-    Guid Id, string Slug, string Name, string Kind, MoneyDto Target, MoneyDto Current, string ProgressSentence,
-    MoneyDto Monthly, DateOnly? Deadline, MoneyDto? RequiredMonthly, DateOnly? ProjectedCompletion, bool IsAspiration,
+    Guid Id,
+    string Slug,
+    string Name,
+    string Kind,
+    MoneyDto Target,
+    MoneyDto Current,
+    string ProgressSentence,
+    MoneyDto Monthly,
+    DateOnly? Deadline,
+    MoneyDto? RequiredMonthly,
+    DateOnly? ProjectedCompletion,
+    bool IsAspiration,
     Guid? FundingAccountId = null);
 
 public sealed record HoldingDto(
     Guid Id,
+    string Slug,
     string Name,
+    string Currency,
     MoneyDto Amount,
     string Liquidity,
     string Purpose,
     string StatusNote,
     bool IsExpectedReceivable,
+    Guid? AccountId = null,
     decimal? UnitsHeld = null,
     decimal? CostBasisMajor = null,
     decimal? CurrentUnitPrice = null,
@@ -400,25 +504,90 @@ public sealed record HoldingDto(
     string? AssetClass = null,
     decimal? UnrealizedPnLMajor = null);
 
+public sealed record CreateHoldingRequest(
+    string Name,
+    string? Currency = null,
+    decimal Amount = 0,
+    string? Provenance = "Confirmed",
+    Guid? AccountId = null,
+    string? Liquidity = "Liquid",
+    string? Purpose = null,
+    string? StatusNote = null,
+    bool IncludeInNetWorth = true,
+    bool IsExpectedReceivable = false,
+    decimal? UnitsHeld = null,
+    decimal? CostBasisMajor = null,
+    decimal? CurrentUnitPrice = null,
+    string? Symbol = null,
+    string? AssetClass = null);
+
 public sealed record BudgetItemDto(
-    string Category, MoneyDto Budget, MoneyDto Actual, MoneyDto Remaining, string PercentUsed, string Status, string Sentence, Guid? EnvelopeId = null);
+    string Category,
+    MoneyDto Budget,
+    MoneyDto Actual,
+    MoneyDto Remaining,
+    string PercentUsed,
+    string Status,
+    string Sentence,
+    Guid? EnvelopeId = null);
 
 public sealed record MoneyMapNodeDto(
-    string Id, string Label, string Kind, MoneyDto? Amount, string Purpose, string WhenToUse, string IfSpent, IReadOnlyList<string> Children);
+    string Id,
+    string Label,
+    string Kind,
+    MoneyDto? Amount,
+    string Purpose,
+    string WhenToUse,
+    string IfSpent,
+    IReadOnlyList<string> Children);
 
 public sealed record ActionDto(Guid Id, DateOnly ForDate, string Title, string Detail, string State);
 public sealed record CalendarItemDto(DateOnly Date, string Title, string Kind, MoneyDto? Amount);
 public sealed record AlertDto(string Priority, string Message);
+
 public sealed record SubscriptionDto(
-    Guid Id, string Name, MoneyDto Amount, string Frequency, Guid PaymentAccountId, DateOnly NextBillingDate,
-    string Category, bool IsBusiness, bool IsActive);
+    Guid Id,
+    string Name,
+    MoneyDto Amount,
+    string Frequency,
+    Guid PaymentAccountId,
+    DateOnly NextBillingDate,
+    string Category,
+    bool IsBusiness,
+    bool IsActive);
+
+public sealed record SubscriptionWriteRequest(
+    string Name,
+    decimal Amount,
+    string? Currency,
+    string Frequency,
+    Guid PaymentAccountId,
+    DateOnly NextBillingDate,
+    string Category,
+    bool IsBusiness,
+    bool IsActive = true);
+
 public sealed record FamilySupportDto(
-    Guid Id, string Recipient, DateOnly Date, MoneyDto Amount, string Kind, string Purpose);
+    Guid Id,
+    string Recipient,
+    DateOnly Date,
+    MoneyDto Amount,
+    string Kind,
+    string Purpose);
+
+public sealed record FamilyRecipientWriteRequest(
+    string Name,
+    decimal? RecurringAmount,
+    string? Currency,
+    string Purpose,
+    bool IsRecurring = true);
+
 public sealed record BusinessDto(
     Guid Id,
     string Slug,
     string Name,
     string? Description,
+    string Currency,
     MoneyDto Revenue,
     MoneyDto Expenses,
     MoneyDto Net,
@@ -426,17 +595,21 @@ public sealed record BusinessDto(
     int PersonalPercent,
     bool IsActive,
     IReadOnlyList<BusinessLineDto> Lines);
+
 public sealed record BusinessWriteRequest(
     string Name,
     string? Slug,
     string? Description,
     int ReinvestPercent,
-    int PersonalPercent);
+    int PersonalPercent,
+    string? Currency = null);
+
 public sealed record LiabilityDto(
     Guid Id,
     string Slug,
     string Name,
     string Lender,
+    string Currency,
     MoneyDto Principal,
     MoneyDto Balance,
     decimal InterestRatePercent,
@@ -445,20 +618,23 @@ public sealed record LiabilityDto(
     string Provenance,
     string? Notes,
     bool IsActive);
+
 public sealed record LiabilityWriteRequest(
     string Name,
     string? Slug,
     string Lender,
     decimal Principal,
     decimal Balance,
-    string Currency,
+    string? Currency,
     decimal InterestRatePercent,
     decimal MonthlyPayment,
     DateOnly? DueDate,
     string? Notes);
+
 public sealed record CounterpartyLoanDto(
     Guid Id,
     string BorrowerName,
+    string Currency,
     MoneyDto Amount,
     MoneyDto BalanceRemaining,
     DateOnly LentDate,
@@ -466,62 +642,107 @@ public sealed record CounterpartyLoanDto(
     string Status,
     string? Notes,
     bool IsActive);
+
 public sealed record CounterpartyLoanWriteRequest(
     string BorrowerName,
     decimal Amount,
     decimal BalanceRemaining,
-    string Currency,
+    string? Currency,
     DateOnly LentDate,
     DateOnly? ExpectedRepaymentDate,
     string? Notes);
+
 public sealed record BusinessLineDto(string Category, MoneyDto Amount);
+
 public sealed record BusinessTransactionRequest(
     string Type,
     string Category,
     decimal Amount,
-    string Currency,
+    string? Currency,
     Guid AccountId,
     DateOnly Date,
     string? Description,
     string? Notes);
+
 public sealed record BusinessBaselineLineRequest(
     string Category,
     decimal AmountMajor,
-    string Currency,
+    string? Currency,
     string? Provenance,
     string? Notes);
+
 public sealed record RuleDto(Guid Id, string Code, string Title, string Action, string Control, bool IsActive);
 public sealed record ViolationDto(Guid Id, string Rule, string Message, DateOnly Date, bool IsOpen);
 public sealed record ReportDto(string Name, string Period, string Summary, IReadOnlyList<ExplainLineDto> Lines);
 public sealed record AssistantRequest(string Message);
 public sealed record AssistantResponseDto(
-    string Question, string Answer, IReadOnlyList<ExplainLineDto> Evidence, bool UsedEstimate, IReadOnlyList<string> MissingFacts);
-public sealed record IncomePreviewDto(string PlanName, IReadOnlyList<ExplainLineDto> Lines, MoneyDto? Remainder, string Sentence, bool CanConfirm);
+    string Question,
+    string Answer,
+    IReadOnlyList<ExplainLineDto> Evidence,
+    bool UsedEstimate,
+    IReadOnlyList<string> MissingFacts);
+
+public sealed record IncomePreviewDto(
+    string PlanName,
+    IReadOnlyList<ExplainLineDto> Lines,
+    MoneyDto? Remainder,
+    string Sentence,
+    bool CanConfirm);
+
 public sealed record ExchangeRateDto(string From, string To, decimal Rate, DateOnly AsOf, string Source);
+public sealed record SyncRatesRequest(string? BaseCurrency = null, IReadOnlyList<string>? TargetCurrencies = null);
+
 public sealed record PensionDto(MoneyDto Balance, MoneyDto? Employee, MoneyDto? Employer, string Sentence);
 public sealed record RetirementDto(string Sentence, IReadOnlyList<RetirementScenarioDto> Scenarios);
 public sealed record RetirementScenarioDto(string Name, string Sentence, MoneyDto? FutureValue);
-public sealed record AllocationLineDto(Guid Id, int SortOrder, string Name, string Kind, MoneyDto? Amount, string Rule);
+
 public sealed record SettingsDto(
     string DisplayName,
-    MoneyDto? OpayAllowance,
+    string BaseCurrency,
+    MoneyDto? MonthlyAllowance,
     int WatchPercent,
     int WarningPercent,
     int OverBudgetPercent,
     int BusinessReinvestPercent,
     int BusinessPersonalPercent,
-    IReadOnlyList<FamilyLineDto> FamilyLines,
-    bool HasMoved);
+    decimal TaxReservePercent,
+    string TaxSchedule,
+    DateOnly? NextTaxDeadline,
+    IReadOnlyList<FamilyLineDto> FamilyLines);
+
 public sealed record FamilyLineDto(Guid Id, string Name, MoneyDto? RecurringAmount, string Purpose, bool IsRecurring);
+
 public sealed record UpdateSettingsRequest(
-    decimal? OpayAllowance,
-    int? WatchPercent,
-    int? WarningPercent,
-    int? OverBudgetPercent,
-    int? BusinessReinvestPercent,
-    int? BusinessPersonalPercent,
-    bool? HasMoved);
-public sealed record RecurringItemDto(Guid Id, string Name, int DayOfMonth, MoneyDto? Amount, string Kind);
+    string? BaseCurrency = null,
+    decimal? MonthlyAllowance = null,
+    int? WatchPercent = null,
+    int? WarningPercent = null,
+    int? OverBudgetPercent = null,
+    int? BusinessReinvestPercent = null,
+    int? BusinessPersonalPercent = null,
+    decimal? TaxReservePercent = null,
+    string? TaxSchedule = null,
+    DateOnly? NextTaxDeadline = null);
+
+public sealed record RecurringItemDto(
+    Guid Id,
+    string Name,
+    int DayOfMonth,
+    MoneyDto? Amount,
+    string Kind,
+    Guid? AccountId,
+    Guid? EnvelopeId,
+    bool IsActive);
+
+public sealed record RecurringItemWriteRequest(
+    string Name,
+    int DayOfMonth,
+    decimal? Amount,
+    string? Currency,
+    Guid? AccountId,
+    Guid? EnvelopeId,
+    string Kind,
+    bool IsActive = true);
 
 public sealed record StatementParseRequest(
     string Content,
@@ -573,6 +794,7 @@ public sealed record FixedAssetDto(
     Guid Id,
     string Name,
     string Category,
+    string Currency,
     MoneyDto PurchasePrice,
     MoneyDto CurrentValuation,
     DateOnly PurchaseDate,
@@ -587,7 +809,7 @@ public sealed record FixedAssetWriteRequest(
     string Category,
     decimal PurchasePrice,
     decimal CurrentValuation,
-    string Currency,
+    string? Currency,
     DateOnly PurchaseDate,
     int UsefulLifeMonths,
     decimal SalvageValue,

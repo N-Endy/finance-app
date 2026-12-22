@@ -1,12 +1,15 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { Shell, Card, MoneyView } from "@/components/ui";
+import { Shell, Card, MoneyView, ConfirmModal } from "@/components/ui";
+import { useBaseCurrency } from "@/components/currency-context";
 import { api } from "@/lib/api";
+import { POPULAR_CURRENCIES, formatMinorUnits } from "@/lib/currency";
 import { failMessage } from "@/lib/feedback";
 import type { CounterpartyLoan, Liability, DebtPayoffSimulation } from "@/lib/types";
 
 export default function DebtPage() {
+  const { baseCurrency } = useBaseCurrency();
   const [liabilities, setLiabilities] = useState<Liability[]>([]);
   const [loans, setLoans] = useState<CounterpartyLoan[]>([]);
   const [simulation, setSimulation] = useState<DebtPayoffSimulation | null>(null);
@@ -15,6 +18,7 @@ export default function DebtPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmDeleteLiability, setConfirmDeleteLiability] = useState<Liability | null>(null);
 
   const [showAddLiability, setShowAddLiability] = useState(false);
   const [newLiability, setNewLiability] = useState({
@@ -22,7 +26,7 @@ export default function DebtPage() {
     lender: "",
     principal: "",
     balance: "",
-    currency: "NGN",
+    currency: baseCurrency,
     interestRatePercent: "0",
     monthlyPayment: "",
     dueDate: "",
@@ -34,7 +38,7 @@ export default function DebtPage() {
     borrowerName: "",
     amount: "",
     balanceRemaining: "",
-    currency: "NGN",
+    currency: baseCurrency,
     lentDate: new Date().toISOString().slice(0, 10),
     expectedRepaymentDate: "",
     notes: ""
@@ -46,6 +50,11 @@ export default function DebtPage() {
   const [updatingLoanId, setUpdatingLoanId] = useState<string | null>(null);
   const [updatedLoanBalance, setUpdatedLoanBalance] = useState("");
   const [updatedLoanStatus, setUpdatedLoanStatus] = useState("Active");
+
+  useEffect(() => {
+    setNewLiability((prev) => ({ ...prev, currency: baseCurrency }));
+    setNewLoan((prev) => ({ ...prev, currency: baseCurrency }));
+  }, [baseCurrency]);
 
   async function load() {
     try {
@@ -84,8 +93,8 @@ export default function DebtPage() {
     setBusy("create-liability");
     try {
       await api.createLiability({
-        name: newLiability.name,
-        lender: newLiability.lender || "Direct",
+        name: newLiability.name.trim(),
+        lender: newLiability.lender.trim() || "Direct",
         principal: Number(newLiability.principal || newLiability.balance),
         balance: Number(newLiability.balance),
         currency: newLiability.currency,
@@ -100,7 +109,7 @@ export default function DebtPage() {
         lender: "",
         principal: "",
         balance: "",
-        currency: "NGN",
+        currency: baseCurrency,
         interestRatePercent: "0",
         monthlyPayment: "",
         dueDate: "",
@@ -115,16 +124,33 @@ export default function DebtPage() {
     }
   }
 
-  async function handleUpdateLiability(id: string) {
-    if (!updatedBalance) return;
+  async function handleUpdateLiability(id: string, balanceOverride?: number) {
+    const targetBalance = balanceOverride !== undefined ? balanceOverride : Number(updatedBalance);
+    if (Number.isNaN(targetBalance) || (balanceOverride === undefined && updatedBalance === "")) return;
     setError(null);
     setMessage(null);
     setBusy(id);
     try {
-      await api.updateLiability(id, { balance: Number(updatedBalance) });
+      await api.updateLiability(id, { balance: targetBalance });
       setUpdatingLiabilityId(null);
       setUpdatedBalance("");
       setMessage("Liability balance updated.");
+      await load();
+    } catch (err) {
+      setError(failMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleDeleteLiability(item: Liability) {
+    setError(null);
+    setMessage(null);
+    setBusy(`del-${item.id}`);
+    try {
+      await api.deleteLiability(item.id);
+      setConfirmDeleteLiability(null);
+      setMessage(`Liability "${item.name}" deleted.`);
       await load();
     } catch (err) {
       setError(failMessage(err));
@@ -141,7 +167,7 @@ export default function DebtPage() {
     setBusy("create-loan");
     try {
       await api.createCounterpartyLoan({
-        borrowerName: newLoan.borrowerName,
+        borrowerName: newLoan.borrowerName.trim(),
         amount: Number(newLoan.amount),
         balanceRemaining: Number(newLoan.balanceRemaining || newLoan.amount),
         currency: newLoan.currency,
@@ -154,7 +180,7 @@ export default function DebtPage() {
         borrowerName: "",
         amount: "",
         balanceRemaining: "",
-        currency: "NGN",
+        currency: baseCurrency,
         lentDate: new Date().toISOString().slice(0, 10),
         expectedRepaymentDate: "",
         notes: ""
@@ -168,15 +194,17 @@ export default function DebtPage() {
     }
   }
 
-  async function handleUpdateLoan(id: string) {
-    if (updatedLoanBalance === "") return;
+  async function handleUpdateLoan(id: string, balanceOverride?: number, statusOverride?: string) {
+    const targetBalance = balanceOverride !== undefined ? balanceOverride : Number(updatedLoanBalance);
+    if (Number.isNaN(targetBalance) || (balanceOverride === undefined && updatedLoanBalance === "")) return;
+    const targetStatus = statusOverride ?? updatedLoanStatus;
     setError(null);
     setMessage(null);
     setBusy(id);
     try {
       await api.updateCounterpartyLoan(id, {
-        balanceRemaining: Number(updatedLoanBalance),
-        status: updatedLoanStatus
+        balanceRemaining: targetBalance,
+        status: targetStatus
       });
       setUpdatingLoanId(null);
       setUpdatedLoanBalance("");
@@ -189,14 +217,30 @@ export default function DebtPage() {
     }
   }
 
-  const totalDebtMinor = liabilities.reduce((sum, l) => sum + (l.balance.minor ?? 0), 0);
-  const totalReceivablesMinor = loans.reduce((sum, l) => sum + (l.balanceRemaining.minor ?? 0), 0);
+  const receivablesByCurrency = loans.reduce<Record<string, number>>((acc, loan) => {
+    const cur = loan.balanceRemaining.currency || baseCurrency;
+    acc[cur] = (acc[cur] ?? 0) + (loan.balanceRemaining.minor ?? 0);
+    return acc;
+  }, {});
+  const receivableCurrencies = Object.keys(receivablesByCurrency);
+  const totalDebtDisplay = simulation?.totalDebtBalance.formatted
+    ?? formatMinorUnits(
+      liabilities
+        .filter((l) => (l.balance.currency || baseCurrency) === baseCurrency)
+        .reduce((sum, l) => sum + (l.balance.minor ?? 0), 0),
+      baseCurrency
+    );
+  const totalReceivablesDisplay = receivableCurrencies.length === 0
+    ? formatMinorUnits(0, baseCurrency)
+    : receivableCurrencies
+        .map((cur) => formatMinorUnits(receivablesByCurrency[cur], cur))
+        .join(" + ");
 
   return (
     <Shell>
       <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
         <div>
-          <h1>Liabilities, Debts & Receivables</h1>
+          <h1>Liabilities, Debts &amp; Receivables</h1>
           <p className="lede">Complete visibility into obligations you owe and money lent out to counterparties. Never hidden, always accounted.</p>
         </div>
         <div className="row">
@@ -213,23 +257,18 @@ export default function DebtPage() {
       {error && <p className="error">{error}</p>}
 
       <div className="grid two" style={{ marginTop: 16 }}>
-        <Card title="Total Confirmed Debt">
-          <div className="figure large">
-            ₦{(totalDebtMinor / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-          <p className="sentence">Directly subtracted from your Confirmed Net Worth.</p>
+        <Card title={`Total Confirmed Debt (${baseCurrency})`}>
+          <div className="figure large">{totalDebtDisplay}</div>
+          <p className="sentence">Directly subtracted from your Confirmed Net Worth using recorded FX rates.</p>
         </Card>
         <Card title="Total Receivables (Lent Out)">
-          <div className="figure large">
-            ₦{(totalReceivablesMinor / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-          <p className="sentence">Treated as expected receivables until repaid; not spendable cash.</p>
+          <div className="figure large">{totalReceivablesDisplay}</div>
+          <p className="sentence">Tracked in native currency as expected receivables until repaid; not spendable cash.</p>
         </Card>
       </div>
 
-      {/* Debt Payoff Strategy Engine (Snowball vs. Avalanche) */}
       {simulation && (simulation.totalDebtBalance.minor ?? 0) > 0 && (
-        <Card title="⚡ Debt Payoff Accelerator (Snowball vs. Avalanche)">
+        <Card title="Debt Payoff Accelerator (Snowball vs. Avalanche)">
           <p className="sentence" style={{ margin: "0 0 1rem", fontSize: "0.88rem" }}>
             {simulation.strategicRecommendation}
           </p>
@@ -247,7 +286,7 @@ export default function DebtPage() {
           }}>
             <div style={{ flex: 1, minWidth: "220px" }}>
               <label style={{ fontSize: "0.8rem", color: "var(--muted, #8e9e96)", display: "block", marginBottom: "0.25rem" }}>
-                Extra Monthly Payment Towards Principal:
+                Extra Monthly Payment Towards Principal ({baseCurrency}):
               </label>
               <div style={{ display: "flex", gap: "0.5rem" }}>
                 <input
@@ -288,9 +327,7 @@ export default function DebtPage() {
             </div>
           </div>
 
-          {/* Strategy Side-by-Side Comparison */}
           <div className="grid two" style={{ gap: "1rem", marginBottom: "1.25rem" }}>
-            {/* Avalanche Card */}
             <div style={{
               padding: "1rem",
               borderRadius: "8px",
@@ -309,20 +346,19 @@ export default function DebtPage() {
                 Debt-Free: {new Date(simulation.avalanche.debtFreeDate).toLocaleDateString("en-US", { month: "short", year: "numeric" })}
               </div>
               <div style={{ fontSize: "0.82rem", color: "var(--muted, #8e9e96)", marginTop: "0.25rem" }}>
-                {simulation.avalanche.totalMonthsToDebtFree} months • Total interest: {simulation.avalanche.totalInterestPaid.formatted}
+                {simulation.avalanche.totalMonthsToDebtFree} months · Total interest: {simulation.avalanche.totalInterestPaid.formatted}
               </div>
             </div>
 
-            {/* Snowball Card */}
             <div style={{
               padding: "1rem",
               borderRadius: "8px",
-              background: activeStrategy === "Snowball" ? "rgba(59,130,246,0.08)" : "rgba(0,0,0,0.2)",
-              border: activeStrategy === "Snowball" ? "1px solid rgba(59,130,246,0.3)" : "1px solid rgba(255,255,255,0.06)"
+              background: activeStrategy === "Snowball" ? "rgba(56,189,248,0.08)" : "rgba(0,0,0,0.2)",
+              border: activeStrategy === "Snowball" ? "1px solid rgba(56,189,248,0.3)" : "1px solid rgba(255,255,255,0.06)"
             }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
                 <span style={{ fontWeight: 700, fontSize: "0.95rem" }}>Snowball Method</span>
-                <span style={{ fontSize: "0.72rem", background: "rgba(59,130,246,0.15)", color: "#60a5fa", padding: "0.2rem 0.5rem", borderRadius: "4px", fontWeight: 700 }}>
+                <span style={{ fontSize: "0.72rem", background: "rgba(56,189,248,0.15)", color: "#38bdf8", padding: "0.2rem 0.5rem", borderRadius: "4px", fontWeight: 700 }}>
                   Smallest Balance First
                 </span>
               </div>
@@ -330,12 +366,11 @@ export default function DebtPage() {
                 Debt-Free: {new Date(simulation.snowball.debtFreeDate).toLocaleDateString("en-US", { month: "short", year: "numeric" })}
               </div>
               <div style={{ fontSize: "0.82rem", color: "var(--muted, #8e9e96)", marginTop: "0.25rem" }}>
-                {simulation.snowball.totalMonthsToDebtFree} months • Total interest: {simulation.snowball.totalInterestPaid.formatted}
+                {simulation.snowball.totalMonthsToDebtFree} months · Total interest: {simulation.snowball.totalInterestPaid.formatted}
               </div>
             </div>
           </div>
 
-          {/* Payoff Sequence Timeline */}
           <div style={{ fontSize: "0.85rem", fontWeight: 600, marginBottom: "0.5rem" }}>
             Target Elimination Sequence ({activeStrategy}):
           </div>
@@ -374,7 +409,7 @@ export default function DebtPage() {
                 <input
                   value={newLiability.name}
                   onChange={(e) => setNewLiability({ ...newLiability, name: e.target.value })}
-                  placeholder="e.g. Car Note, Credit Card, Equipment Lease"
+                  placeholder="e.g. Auto Loan, Credit Card, Equipment Lease"
                   required
                 />
               </label>
@@ -383,7 +418,7 @@ export default function DebtPage() {
                 <input
                   value={newLiability.lender}
                   onChange={(e) => setNewLiability({ ...newLiability, lender: e.target.value })}
-                  placeholder="e.g. Access Bank, Vendor, Private lender"
+                  placeholder="e.g. Chase, Barclays, Direct Vendor"
                 />
               </label>
             </div>
@@ -415,11 +450,9 @@ export default function DebtPage() {
                   value={newLiability.currency}
                   onChange={(e) => setNewLiability({ ...newLiability, currency: e.target.value })}
                 >
-                  <option value="NGN">NGN (₦)</option>
-                  <option value="USD">USD ($)</option>
-                  <option value="GBP">GBP (£)</option>
-                  <option value="EUR">EUR (€)</option>
-                  <option value="USDT">USDT (₮)</option>
+                  {POPULAR_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>{c.code} ({c.symbol})</option>
+                  ))}
                 </select>
               </label>
             </div>
@@ -441,7 +474,7 @@ export default function DebtPage() {
                   step="any"
                   value={newLiability.monthlyPayment}
                   onChange={(e) => setNewLiability({ ...newLiability, monthlyPayment: e.target.value })}
-                  placeholder="e.g. 35000"
+                  placeholder="e.g. 250"
                 />
               </label>
               <label>
@@ -475,7 +508,7 @@ export default function DebtPage() {
                 <input
                   value={newLoan.borrowerName}
                   onChange={(e) => setNewLoan({ ...newLoan, borrowerName: e.target.value })}
-                  placeholder="e.g. Emeka, Alex"
+                  placeholder="e.g. Alex, Jordan"
                   required
                 />
               </label>
@@ -485,11 +518,9 @@ export default function DebtPage() {
                   value={newLoan.currency}
                   onChange={(e) => setNewLoan({ ...newLoan, currency: e.target.value })}
                 >
-                  <option value="NGN">NGN (₦)</option>
-                  <option value="USD">USD ($)</option>
-                  <option value="GBP">GBP (£)</option>
-                  <option value="EUR">EUR (€)</option>
-                  <option value="USDT">USDT (₮)</option>
+                  {POPULAR_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>{c.code} ({c.symbol})</option>
+                  ))}
                 </select>
               </label>
             </div>
@@ -501,7 +532,7 @@ export default function DebtPage() {
                   step="any"
                   value={newLoan.amount}
                   onChange={(e) => setNewLoan({ ...newLoan, amount: e.target.value })}
-                  placeholder="e.g. 100000"
+                  placeholder="e.g. 1000"
                   required
                 />
               </label>
@@ -548,7 +579,7 @@ export default function DebtPage() {
         </Card>
       )}
 
-      <h2 style={{ marginTop: 24 }}>Liabilities & Debt Obligations</h2>
+      <h2 style={{ marginTop: 24 }}>Liabilities &amp; Debt Obligations</h2>
       {liabilities.length === 0 ? (
         <Card title="No Outstanding Liabilities">
           <p className="lede">You have no active liabilities or debts recorded. Any debts you enter will be deducted from your Confirmed Net Worth.</p>
@@ -574,7 +605,7 @@ export default function DebtPage() {
                     placeholder="New balance"
                     style={{ flex: 1 }}
                   />
-                  <button className="btn" onClick={() => handleUpdateLiability(item.id)} disabled={busy === item.id}>Save</button>
+                  <button className="btn" onClick={() => void handleUpdateLiability(item.id)} disabled={busy === item.id}>Save</button>
                   <button className="btn ghost" onClick={() => setUpdatingLiabilityId(null)}>Cancel</button>
                 </div>
               ) : (
@@ -590,12 +621,18 @@ export default function DebtPage() {
                   </button>
                   <button
                     className="btn ghost"
-                    onClick={() => {
-                      setUpdatedBalance("0");
-                      void handleUpdateLiability(item.id);
-                    }}
+                    disabled={busy === item.id}
+                    onClick={() => void handleUpdateLiability(item.id, 0)}
                   >
                     Mark as Paid Off
+                  </button>
+                  <button
+                    className="btn ghost"
+                    style={{ color: "var(--alert)" }}
+                    disabled={busy === `del-${item.id}`}
+                    onClick={() => setConfirmDeleteLiability(item)}
+                  >
+                    Delete
                   </button>
                 </div>
               )}
@@ -645,7 +682,7 @@ export default function DebtPage() {
                     </select>
                   </div>
                   <div className="row">
-                    <button className="btn" onClick={() => handleUpdateLoan(loan.id)} disabled={busy === loan.id}>Save</button>
+                    <button className="btn" onClick={() => void handleUpdateLoan(loan.id)} disabled={busy === loan.id}>Save</button>
                     <button className="btn ghost" onClick={() => setUpdatingLoanId(null)}>Cancel</button>
                   </div>
                 </div>
@@ -663,11 +700,8 @@ export default function DebtPage() {
                   </button>
                   <button
                     className="btn ghost"
-                    onClick={() => {
-                      setUpdatedLoanBalance("0");
-                      setUpdatedLoanStatus("Repaid");
-                      void handleUpdateLoan(loan.id);
-                    }}
+                    disabled={busy === loan.id}
+                    onClick={() => void handleUpdateLoan(loan.id, 0, "Repaid")}
                   >
                     Mark as Settled
                   </button>
@@ -677,6 +711,17 @@ export default function DebtPage() {
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmDeleteLiability != null}
+        title="Delete Liability"
+        message={confirmDeleteLiability ? `Remove "${confirmDeleteLiability.name}" (${confirmDeleteLiability.balance.formatted}) from your liabilities list?` : ""}
+        confirmLabel="Delete Liability"
+        danger
+        busy={confirmDeleteLiability != null && busy === `del-${confirmDeleteLiability.id}`}
+        onCancel={() => setConfirmDeleteLiability(null)}
+        onConfirm={() => { if (confirmDeleteLiability) void handleDeleteLiability(confirmDeleteLiability); }}
+      />
     </Shell>
   );
 }

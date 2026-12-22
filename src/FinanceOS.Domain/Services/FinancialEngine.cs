@@ -5,7 +5,7 @@ namespace FinanceOS.Domain.Services;
 public sealed record ExplainLine(
     string Label,
     long? AmountMinor,
-    Currency Currency,
+    CurrencyCode Currency,
     Provenance Provenance,
     string? Note = null)
 {
@@ -18,7 +18,7 @@ public sealed record Explanation(
     string Formula,
     IReadOnlyList<ExplainLine> Lines,
     long? ResultMinor,
-    Currency Currency,
+    CurrencyCode Currency,
     Provenance ResultProvenance)
 {
     public bool IsUnknown => ResultMinor is null || ResultProvenance == Provenance.Unknown;
@@ -27,6 +27,7 @@ public sealed record Explanation(
 public sealed record ReconciliationResult(
     Guid AccountId,
     string AccountName,
+    CurrencyCode Currency,
     long? OpeningMinor,
     long InflowsMinor,
     long OutflowsMinor,
@@ -42,7 +43,7 @@ public sealed record ReconciliationResult(
 
 public sealed record SpendableResult(
     long SpendableMinor,
-    Currency Currency,
+    CurrencyCode Currency,
     IReadOnlyList<ExplainLine> Lines,
     string Sentence);
 
@@ -50,12 +51,12 @@ public static class AllocationMath
 {
     public static long SumFixedLines(IEnumerable<long> amounts) => amounts.Sum();
 
-    public static void EnsureSalaryBalances(long incomeMinor, long allocatedMinor)
+    public static void EnsureIncomeBalances(long incomeMinor, long allocatedMinor, CurrencyCode currency)
     {
         if (allocatedMinor > incomeMinor)
         {
             throw new DomainException(
-                $"RED ALERT. Allocations {Money.FromMajor(allocatedMinor / 100m, Currency.Ngn)} exceed income {Money.FromMajor(incomeMinor / 100m, Currency.Ngn)}.");
+                $"RED ALERT. Allocations {Money.FromMajor(allocatedMinor / 100m, currency)} exceed income {Money.FromMajor(incomeMinor / 100m, currency)}.");
         }
     }
 
@@ -66,11 +67,124 @@ public static class AllocationMath
     }
 }
 
+public static class IncomeWaterfallCalculator
+{
+    public sealed record LineResult(
+        Guid LineId,
+        string Name,
+        long? AmountMinor,
+        CurrencyCode Currency,
+        Provenance Provenance,
+        string Note,
+        Guid? EnvelopeId,
+        Guid? DestinationAccountId,
+        Guid? GoalId);
+
+    public sealed record PlanResult(
+        string PlanName,
+        IReadOnlyList<LineResult> Lines,
+        long? RemainderMinor,
+        CurrencyCode Currency,
+        string Sentence,
+        bool CanConfirm);
+
+    public static PlanResult Evaluate(
+        string planName,
+        long incomeMinor,
+        CurrencyCode currency,
+        IReadOnlyList<AllocationLine> lines,
+        IReadOnlyDictionary<string, long> actualCharges)
+    {
+        var results = new List<LineResult>(lines.Count);
+        long allocated = 0;
+        var hasMissingActual = false;
+
+        foreach (var line in lines.OrderBy(l => l.SortOrder))
+        {
+            switch (line.Kind)
+            {
+                case AllocationKind.Fixed:
+                {
+                    var amt = line.AmountMinor ?? 0;
+                    allocated += amt;
+                    results.Add(new LineResult(line.Id, line.Name, amt, currency, Provenance.Plan,
+                        line.Rule, line.EnvelopeId, line.DestinationAccountId, line.GoalId));
+                    break;
+                }
+                case AllocationKind.Percent:
+                {
+                    var pct = line.Percent ?? 0m;
+                    var amt = (long)decimal.Round(incomeMinor * (pct / 100m), 0, MidpointRounding.AwayFromZero);
+                    allocated += amt;
+                    results.Add(new LineResult(line.Id, line.Name, amt, currency, Provenance.Plan,
+                        string.IsNullOrWhiteSpace(line.Rule) ? $"{pct:0.#}% of income." : line.Rule,
+                        line.EnvelopeId, line.DestinationAccountId, line.GoalId));
+                    break;
+                }
+                case AllocationKind.ActualCharge:
+                {
+                    if (!string.IsNullOrWhiteSpace(line.ActualChargeKey) &&
+                        actualCharges.TryGetValue(line.ActualChargeKey, out var actual))
+                    {
+                        allocated += actual;
+                        results.Add(new LineResult(line.Id, line.Name, actual, currency, Provenance.Confirmed,
+                            "Recorded actual charge.", line.EnvelopeId, line.DestinationAccountId, line.GoalId));
+                    }
+                    else
+                    {
+                        hasMissingActual = true;
+                        results.Add(new LineResult(line.Id, line.Name, null, currency, Provenance.Unknown,
+                            string.IsNullOrWhiteSpace(line.Rule) ? "Enter actual charge before confirming." : line.Rule,
+                            line.EnvelopeId, line.DestinationAccountId, line.GoalId));
+                    }
+                    break;
+                }
+                case AllocationKind.Remainder:
+                {
+                    // Computed after all other lines
+                    results.Add(new LineResult(line.Id, line.Name, null, currency, Provenance.Plan,
+                        string.IsNullOrWhiteSpace(line.Rule) ? "Receives remaining unallocated income." : line.Rule,
+                        line.EnvelopeId, line.DestinationAccountId, line.GoalId));
+                    break;
+                }
+            }
+        }
+
+        if (hasMissingActual)
+        {
+            return new PlanResult(planName, results, null, currency,
+                "Remainder is UNKNOWN until all required actual charges are entered. No figures are invented.",
+                false);
+        }
+
+        var remainder = incomeMinor - allocated;
+        if (remainder < 0)
+        {
+            return new PlanResult(planName, results, remainder, currency,
+                $"RED ALERT. Planned allocations exceed income of {Money.FromMajor(incomeMinor / 100m, currency)} by {Money.FromMajor(Math.Abs(remainder) / 100m, currency)}.",
+                false);
+        }
+
+        var remainderIdx = results.FindIndex(r => lines.First(l => l.Id == r.LineId).Kind == AllocationKind.Remainder);
+        if (remainderIdx >= 0)
+        {
+            results[remainderIdx] = results[remainderIdx] with { AmountMinor = remainder };
+            remainder = 0;
+        }
+
+        var sentence = remainder == 0
+            ? $"Income of {Money.FromMajor(incomeMinor / 100m, currency)} is fully assigned across {results.Count} line(s). Confirming records the ledger movements only; no real bank funds move."
+            : $"{Money.FromMajor(remainder / 100m, currency)} remains unassigned and will stay visible in Ready to Assign.";
+
+        return new PlanResult(planName, results, remainder, currency, sentence, true);
+    }
+}
+
 public static class SpendableCalculator
 {
     public static SpendableResult FromAssignments(
-        IReadOnlyList<(string AccountName, AccountRole Role, bool AllowsDailySpending, string EnvelopeName, EnvelopeClass Class, long AmountMinor, Currency Currency)> assignments,
-        Currency currency)
+        IReadOnlyList<(string AccountName, AccountRole Role, bool AllowsDailySpending, string EnvelopeName, EnvelopeClass Class, long AmountMinor, CurrencyCode Currency)> assignments,
+        CurrencyCode currency)
     {
         var spendable = 0L;
         var lines = new List<ExplainLine>();
@@ -106,6 +220,7 @@ public static class ReconciliationCalculator
     public static ReconciliationResult Calculate(
         Guid accountId,
         string accountName,
+        CurrencyCode currency,
         long? openingMinor,
         long inflowsMinor,
         long outflowsMinor,
@@ -143,12 +258,13 @@ public static class ReconciliationCalculator
         {
             status = ReconciliationStatus.Unreconciled;
             sentence =
-                $"{accountName} is UNRECONCILED. Expected {FormatNgn(expected!.Value)}, actual {FormatNgn(actualMinor!.Value)}, difference {FormatNgn(difference!.Value)}. No explanation has been invented. Investigate the gap.";
+                $"{accountName} is UNRECONCILED. Expected {Format(expected!.Value, currency)}, actual {Format(actualMinor!.Value, currency)}, difference {Format(difference!.Value, currency)}. No explanation has been invented. Investigate the gap.";
         }
 
         return new ReconciliationResult(
             accountId,
             accountName,
+            currency,
             openingMinor,
             inflowsMinor,
             outflowsMinor,
@@ -163,15 +279,84 @@ public static class ReconciliationCalculator
             sentence);
     }
 
-    private static string FormatNgn(long minor) => Money.FromMajor(minor / 100m, Currency.Ngn).Format();
+    private static string Format(long minor, CurrencyCode currency) => Money.FromMajor(minor / 100m, currency).Format();
+}
+
+public static class FxConverter
+{
+    public sealed record RateMatch(decimal Rate, DateOnly AsOf, string Source, bool Inverted);
+
+    public static RateMatch? FindRate(IReadOnlyList<ExchangeRate> rates, CurrencyCode from, CurrencyCode to)
+    {
+        if (from == to) return new RateMatch(1m, DateOnly.FromDateTime(DateTime.UtcNow), "identity", false);
+
+        var direct = rates
+            .Where(r => r.From == from && r.To == to && r.Rate > 0)
+            .OrderByDescending(r => r.AsOf)
+            .ThenByDescending(r => r.Source == "manual")
+            .ThenByDescending(r => r.RecordedAtUtc)
+            .FirstOrDefault();
+
+        if (direct is not null)
+        {
+            return new RateMatch(direct.Rate, direct.AsOf, direct.Source, false);
+        }
+
+        var inverse = rates
+            .Where(r => r.From == to && r.To == from && r.Rate > 0)
+            .OrderByDescending(r => r.AsOf)
+            .ThenByDescending(r => r.Source == "manual")
+            .ThenByDescending(r => r.RecordedAtUtc)
+            .FirstOrDefault();
+
+        if (inverse is not null)
+        {
+            return new RateMatch(1m / inverse.Rate, inverse.AsOf, inverse.Source, true);
+        }
+
+        // Cross-rate via USD if both currencies have a USD rate
+        if (from != CurrencyCode.Usd && to != CurrencyCode.Usd)
+        {
+            var fromToUsd = FindDirectOrInverse(rates, from, CurrencyCode.Usd);
+            var usdToTarget = FindDirectOrInverse(rates, CurrencyCode.Usd, to);
+            if (fromToUsd is not null && usdToTarget is not null)
+            {
+                var asOf = fromToUsd.AsOf < usdToTarget.AsOf ? fromToUsd.AsOf : usdToTarget.AsOf;
+                return new RateMatch(fromToUsd.Rate * usdToTarget.Rate, asOf, $"{fromToUsd.Source}/{usdToTarget.Source} via USD", false);
+            }
+        }
+
+        return null;
+    }
+
+    private static RateMatch? FindDirectOrInverse(IReadOnlyList<ExchangeRate> rates, CurrencyCode from, CurrencyCode to)
+    {
+        var direct = rates
+            .Where(r => r.From == from && r.To == to && r.Rate > 0)
+            .OrderByDescending(r => r.AsOf)
+            .ThenByDescending(r => r.Source == "manual")
+            .ThenByDescending(r => r.RecordedAtUtc)
+            .FirstOrDefault();
+        if (direct is not null) return new RateMatch(direct.Rate, direct.AsOf, direct.Source, false);
+
+        var inverse = rates
+            .Where(r => r.From == to && r.To == from && r.Rate > 0)
+            .OrderByDescending(r => r.AsOf)
+            .ThenByDescending(r => r.Source == "manual")
+            .ThenByDescending(r => r.RecordedAtUtc)
+            .FirstOrDefault();
+        if (inverse is not null) return new RateMatch(1m / inverse.Rate, inverse.AsOf, inverse.Source, true);
+
+        return null;
+    }
 }
 
 public static class NetWorthCalculator
 {
     public static Explanation Calculate(
-        IReadOnlyList<(string Name, long AmountMinor, Currency Currency, Provenance Provenance, bool Include, bool IsExpectedReceivable, bool IsLiability)> items,
-        ExchangeRate? usdToNgn,
-        Currency baseCurrency = Currency.Ngn)
+        IReadOnlyList<(string Name, long AmountMinor, CurrencyCode Currency, Provenance Provenance, bool Include, bool IsExpectedReceivable, bool IsLiability)> items,
+        IReadOnlyList<ExchangeRate> rates,
+        CurrencyCode baseCurrency)
     {
         var lines = new List<ExplainLine>();
         var confirmedBase = 0L;
@@ -194,29 +379,30 @@ public static class NetWorthCalculator
                 continue;
             }
 
-            if (baseCurrency == Currency.Ngn && item.Currency == Currency.Usd)
+            if (item.Currency != baseCurrency)
             {
-                if (usdToNgn is null)
+                var fx = FxConverter.FindRate(rates, item.Currency, baseCurrency);
+                if (fx is null)
                 {
-                    lines.Add(new ExplainLine(item.Name, item.AmountMinor, Currency.Usd, item.Provenance,
-                        "USD is shown in original currency. No naira conversion because no FX rate has been entered."));
-                    excluded.Add($"{item.Name} is USD and has no entered FX rate.");
+                    lines.Add(new ExplainLine(item.Name, item.AmountMinor, item.Currency, item.Provenance,
+                        $"{item.Currency} is shown in original currency. No {baseCurrency} conversion because no {item.Currency}/{baseCurrency} FX rate has been entered."));
+                    excluded.Add($"{item.Name} is {item.Currency} and has no entered FX rate to {baseCurrency}.");
                     continue;
                 }
 
                 if (item.Provenance != Provenance.Confirmed)
                 {
-                    lines.Add(new ExplainLine(item.Name, item.AmountMinor, Currency.Usd, item.Provenance,
-                        $"Last-known USD. Rate {usdToNgn.Rate} on {usdToNgn.AsOf:yyyy-MM-dd} is available but this holding is not confirmed, so it stays out of confirmed net worth."));
+                    lines.Add(new ExplainLine(item.Name, item.AmountMinor, item.Currency, item.Provenance,
+                        $"Last-known {item.Currency}. Rate {fx.Rate:0.######} on {fx.AsOf:yyyy-MM-dd} is available, but this holding is not confirmed so it stays out of confirmed net worth."));
                     excluded.Add($"{item.Name} is {item.Provenance}, not confirmed.");
                     continue;
                 }
 
-                var converted = (long)decimal.Round(item.AmountMinor * usdToNgn.Rate, 0, MidpointRounding.AwayFromZero);
+                var converted = (long)decimal.Round(item.AmountMinor * fx.Rate, 0, MidpointRounding.AwayFromZero);
                 confirmedBase += item.IsLiability ? -converted : converted;
                 hasConfirmedBase = true;
-                lines.Add(new ExplainLine(item.Name, converted, Currency.Ngn, Provenance.Confirmed,
-                    $"Original {Money.FromMajor(item.AmountMinor / 100m, Currency.Usd)} × {usdToNgn.Rate} on {usdToNgn.AsOf:yyyy-MM-dd} (source: {usdToNgn.Source})."));
+                lines.Add(new ExplainLine(item.Name, item.IsLiability ? -converted : converted, baseCurrency, Provenance.Confirmed,
+                    $"Original {Money.FromMajor(item.AmountMinor / 100m, item.Currency)} × {fx.Rate:0.######} on {fx.AsOf:yyyy-MM-dd} (source: {fx.Source})."));
                 continue;
             }
 
@@ -228,9 +414,11 @@ public static class NetWorthCalculator
                 continue;
             }
 
-            confirmedBase += item.IsLiability ? -item.AmountMinor : item.AmountMinor;
+            var signed = item.IsLiability ? -item.AmountMinor : item.AmountMinor;
+            confirmedBase += signed;
             hasConfirmedBase = true;
-            lines.Add(new ExplainLine(item.Name, item.AmountMinor, item.Currency, Provenance.Confirmed, null));
+            lines.Add(new ExplainLine(item.Name, signed, baseCurrency, Provenance.Confirmed,
+                item.IsLiability ? "Confirmed liability subtracted from net worth." : null));
         }
 
         string sentence;
@@ -242,7 +430,7 @@ public static class NetWorthCalculator
             provenance = Provenance.Unknown;
             sentence = excluded.Count == 0
                 ? "Confirmed net worth is UNKNOWN. No confirmed cash, savings, investments, or liabilities have been entered."
-                : "Confirmed net worth is UNKNOWN. Last-known and expected figures are listed separately and have not been treated as today's fact. " + string.Join(" ", excluded);
+                : "Confirmed net worth is UNKNOWN. Last-known, unconverted, and expected figures are listed separately. " + string.Join(" ", excluded);
         }
         else
         {
@@ -255,150 +443,11 @@ public static class NetWorthCalculator
         return new Explanation(
             "net-worth",
             sentence,
-            "Confirmed cash + confirmed savings + confirmed investments + confirmed business assets − confirmed liabilities. Transfers between own accounts are ignored. Expected receivables and last-known figures are excluded.",
+            "Confirmed cash + confirmed savings vaults + confirmed investments + confirmed fixed assets − confirmed liabilities (converted to base currency only when an FX rate is recorded). Transfers between own accounts are ignored.",
             lines,
             result,
-            Currency.Ngn,
+            baseCurrency,
             provenance);
-    }
-}
-
-public static class HousingProjection
-{
-    public sealed record Result(
-        long? ConfirmedHousingMinor,
-        long? LastKnownHomeSavingsMinor,
-        long FutureSecondaryHousingMinor,
-        long FutureHomeContributionMinor,
-        long? ExpectedRotatingPayoutMinor,
-        DateOnly? ProjectedMoveDate,
-        bool ProjectedDateIsEstimate,
-        string Sentence,
-        IReadOnlyList<ExplainLine> Lines);
-
-    public static Result Project(
-        long? confirmedPiggyVestMinor,
-        long? lastKnownHomeSavingsMinor,
-        int remainingContributionMonths,
-        long secondaryHousingMonthlyMinor,
-        long homeContributionMonthlyMinor,
-        long? expectedRotatingPayoutMinor,
-        long targetMinor,
-        DateOnly today)
-    {
-        var lines = new List<ExplainLine>
-        {
-            new("Confirmed PiggyVest / housing vault", confirmedPiggyVestMinor, Currency.Ngn,
-                confirmedPiggyVestMinor is null ? Provenance.Unknown : Provenance.Confirmed,
-                confirmedPiggyVestMinor is null ? "UNKNOWN. Enter the current PiggyVest housing balance." : null),
-            new("Cowrywise Home Savings", lastKnownHomeSavingsMinor, Currency.Ngn,
-                lastKnownHomeSavingsMinor is null ? Provenance.Unknown : Provenance.LastKnown,
-                lastKnownHomeSavingsMinor is null ? "UNKNOWN. Enter the current home savings figure." : "Verify before treating this as move capital."),
-            new("Future secondary-income housing contributions",
-                secondaryHousingMonthlyMinor * remainingContributionMonths, Currency.Ngn, Provenance.Plan,
-                $"{Money.FromMajor(secondaryHousingMonthlyMinor / 100m, Currency.Ngn)} × {remainingContributionMonths} months. Not double-counted with the rotating payout."),
-            new("Future Home Savings contributions",
-                homeContributionMonthlyMinor * remainingContributionMonths, Currency.Ngn, Provenance.Plan, null),
-            new("Expected rotating-savings payout", expectedRotatingPayoutMinor, Currency.Ngn,
-                expectedRotatingPayoutMinor is null ? Provenance.Unknown : Provenance.Expected,
-                expectedRotatingPayoutMinor is null
-                    ? "UNKNOWN. Enter the expected payout when you know it. Same pool as the ₦100,000 monthly rotating contribution."
-                    : "This is the same pool as the ₦100,000 monthly rotating contribution. The monthly ₦100,000 is not added on top of this payout.")
-        };
-
-        if (confirmedPiggyVestMinor is null)
-        {
-            return new Result(
-                null,
-                lastKnownHomeSavingsMinor,
-                secondaryHousingMonthlyMinor * remainingContributionMonths,
-                homeContributionMonthlyMinor * remainingContributionMonths,
-                expectedRotatingPayoutMinor,
-                null,
-                false,
-                "Projected move date is UNKNOWN until the PiggyVest housing balance is entered.",
-                lines);
-        }
-
-        var homeNow = lastKnownHomeSavingsMinor ?? 0;
-        var rotating = expectedRotatingPayoutMinor ?? 0;
-        var knownNow = confirmedPiggyVestMinor.Value + homeNow;
-        var monthly = secondaryHousingMonthlyMinor + homeContributionMonthlyMinor;
-        var remaining = targetMinor - knownNow - rotating;
-        DateOnly? date = null;
-        var estimate = false;
-        string sentence;
-
-        if (lastKnownHomeSavingsMinor is null || expectedRotatingPayoutMinor is null)
-        {
-            sentence = "Projected move date stays UNKNOWN until home savings and the expected rotating payout are entered. Confirmed PiggyVest is recorded; missing figures are not invented.";
-        }
-        else if (remaining <= 0)
-        {
-            sentence = "Housing capital plus the expected rotating payout covers the ₦3,000,000 target.";
-        }
-        else if (monthly <= 0)
-        {
-            sentence = $"You still need {Money.FromMajor(remaining / 100m, Currency.Ngn)} and there is no monthly housing contribution recorded.";
-        }
-        else
-        {
-            var months = (int)Math.Ceiling(remaining / (decimal)monthly);
-            date = today.AddMonths(months);
-            estimate = true;
-            sentence =
-                $"ESTIMATE: at the planned housing contributions, the remaining {Money.FromMajor(remaining / 100m, Currency.Ngn)} takes about {months} month(s), around {date:MMMM yyyy}. This uses entered home savings and an EXPECTED rotating payout. It is not a promise.";
-        }
-
-        return new Result(
-            confirmedPiggyVestMinor,
-            lastKnownHomeSavingsMinor,
-            secondaryHousingMonthlyMinor * remainingContributionMonths,
-            homeContributionMonthlyMinor * remainingContributionMonths,
-            expectedRotatingPayoutMinor,
-            date,
-            estimate,
-            sentence,
-            lines);
-    }
-}
-
-public static class SecondaryWaterfall
-{
-    public sealed record Line(string Name, long? AmountMinor, Provenance Provenance, string Note);
-
-    public sealed record Result(IReadOnlyList<Line> Lines, long? RemainderMinor, string Sentence);
-
-    public static Result Apply(long incomeMinor, long? risevestNgnMinor, long? bambooNgnMinor)
-    {
-        var lines = new List<Line>
-        {
-            new("Risevest $25 actual naira charge", risevestNgnMinor,
-                risevestNgnMinor is null ? Provenance.Unknown : Provenance.Confirmed,
-                risevestNgnMinor is null ? "Enter the actual naira charge. Do not invent an FX rate." : "Actual charge."),
-            new("Bamboo $30 actual naira charge", bambooNgnMinor,
-                bambooNgnMinor is null ? Provenance.Unknown : Provenance.Confirmed,
-                bambooNgnMinor is null ? "Enter the actual naira charge. Do not invent an FX rate." : "Actual charge."),
-            new("Housing / PiggyVest", 25_000_000, Provenance.Plan, "₦250,000 while preparing to move."),
-            new("Annual / irregular", 3_000_000, Provenance.Plan, "₦30,000 sinking fund."),
-            new("Additional wealth / emergency", 3_000_000, Provenance.Plan, "₦30,000.")
-        };
-
-        if (risevestNgnMinor is null || bambooNgnMinor is null)
-        {
-            return new Result(lines, null,
-                "Kuda remainder is UNKNOWN until the actual naira charges for Risevest $25 and Bamboo $30 are recorded. The remainder is not forced to a guessed naira figure.");
-        }
-
-        var remainder = incomeMinor - risevestNgnMinor.Value - bambooNgnMinor.Value - 25_000_000 - 3_000_000 - 3_000_000;
-        if (remainder < 0)
-        {
-            return new Result(lines, remainder,
-                $"RED ALERT. The waterfall allocations exceed the ₦400,000 secondary income by {Money.FromMajor(Math.Abs(remainder) / 100m, Currency.Ngn)}.");
-        }
-
-        return new Result(lines, remainder,
-            $"After the waterfall, {Money.FromMajor(remainder / 100m, Currency.Ngn)} stays in Kuda as a strategic buffer. It is not lifestyle money.");
     }
 }
 
@@ -407,13 +456,14 @@ public static class BudgetStatusCalculator
     public static (BudgetStatus Status, string Sentence, decimal? PercentUsed) Evaluate(
         long budgetMinor,
         long actualMinor,
+        CurrencyCode currency,
         int watchPercent,
         int warningPercent,
         int overPercent)
     {
         if (budgetMinor <= 0)
         {
-            return (BudgetStatus.Unknown, "There is no budget amount for this category.", null);
+            return (BudgetStatus.Unknown, "There is no monthly budget target set for this envelope.", null);
         }
 
         var percent = (decimal)actualMinor * 100m / budgetMinor;
@@ -425,8 +475,8 @@ public static class BudgetStatusCalculator
         else status = BudgetStatus.Normal;
 
         var sentence = remaining >= 0
-            ? $"Budget {Money.FromMajor(budgetMinor / 100m, Currency.Ngn)}. Actual {Money.FromMajor(actualMinor / 100m, Currency.Ngn)}. Remaining {Money.FromMajor(remaining / 100m, Currency.Ngn)}. Used {percent:0.#}%. Status: {StatusWords(status)}."
-            : $"You've spent {Money.FromMajor(Math.Abs(remaining) / 100m, Currency.Ngn)} more than planned. Used {percent:0.#}%. Status: OVER BUDGET.";
+            ? $"Budget {Money.FromMajor(budgetMinor / 100m, currency)}. Actual {Money.FromMajor(actualMinor / 100m, currency)}. Remaining {Money.FromMajor(remaining / 100m, currency)}. Used {percent:0.#}%. Status: {StatusWords(status)}."
+            : $"You've spent {Money.FromMajor(Math.Abs(remaining) / 100m, currency)} more than planned. Used {percent:0.#}%. Status: OVER BUDGET.";
 
         return (status, sentence, percent);
     }
@@ -448,7 +498,8 @@ public static class SinkingFundMath
         long? currentConfirmedMinor,
         DateOnly? deadline,
         DateOnly today,
-        long plannedMonthlyMinor)
+        long plannedMonthlyMinor,
+        CurrencyCode currency)
     {
         if (currentConfirmedMinor is null)
         {
@@ -458,7 +509,7 @@ public static class SinkingFundMath
         var remaining = targetMinor - currentConfirmedMinor.Value;
         if (remaining <= 0)
         {
-            return (0, today, "This fund has already reached its target on confirmed balances.");
+            return (0, today, "This goal has already reached its target on confirmed balances.");
         }
 
         if (deadline is null)
@@ -470,32 +521,33 @@ public static class SinkingFundMath
 
             var months = (int)Math.Ceiling(remaining / (decimal)plannedMonthlyMinor);
             return (plannedMonthlyMinor, today.AddMonths(months),
-                $"ESTIMATE: at {Money.FromMajor(plannedMonthlyMinor / 100m, Currency.Ngn)} per month, this fund completes in about {months} month(s).");
+                $"ESTIMATE: at {Money.FromMajor(plannedMonthlyMinor / 100m, currency)} per month, this goal completes in about {months} month(s).");
         }
 
         var monthsLeft = Math.Max(1, ((deadline.Value.Year - today.Year) * 12) + deadline.Value.Month - today.Month);
         var required = (long)Math.Ceiling(remaining / (decimal)monthsLeft);
         return (required, deadline,
-            $"You need {Money.FromMajor(required / 100m, Currency.Ngn)} each month for the remaining {monthsLeft} month(s) to reach the target by {deadline:MMMM yyyy}.");
+            $"You need {Money.FromMajor(required / 100m, currency)} each month for the remaining {monthsLeft} month(s) to reach the target by {deadline:MMMM yyyy}.");
     }
 }
 
 public static class EmergencyTarget
 {
     public static (long TargetMinor, string Sentence, bool IsProvisional) Resolve(
-        long? postMoveEssentialMonthlyMinor,
-        long provisionalTargetMinor)
+        long? essentialMonthlyMinor,
+        long provisionalTargetMinor,
+        CurrencyCode currency)
     {
-        if (postMoveEssentialMonthlyMinor is null)
+        if (essentialMonthlyMinor is null)
         {
             return (provisionalTargetMinor,
-                $"The emergency target is the provisional {Money.FromMajor(provisionalTargetMinor / 100m, Currency.Ngn)} until post-move essentials are entered.",
+                $"The emergency target is the provisional {Money.FromMajor(provisionalTargetMinor / 100m, currency)} until essential monthly expenses are entered.",
                 true);
         }
 
-        var target = postMoveEssentialMonthlyMinor.Value * 6;
+        var target = essentialMonthlyMinor.Value * 6;
         return (target,
-            $"The emergency target is 6 × actual essential monthly expenses after moving = {Money.FromMajor(target / 100m, Currency.Ngn)}.",
+            $"The emergency target is 6 × actual essential monthly expenses = {Money.FromMajor(target / 100m, currency)}.",
             false);
     }
 }
@@ -513,7 +565,8 @@ public static class RetirementCalculator
         decimal? conservative,
         decimal? baseline,
         decimal? aggressive,
-        decimal? inflation)
+        decimal? inflation,
+        CurrencyCode currency)
     {
         if (currentAge is null || retirementAge is null || monthlyContributionMinor is null
             || conservative is null || baseline is null || aggressive is null || inflation is null
@@ -522,20 +575,20 @@ public static class RetirementCalculator
             return
             [
                 new Scenario("Unavailable", 0, null,
-                    "The retirement calculator stays closed until you enter current age, retirement age, confirmed current investments, monthly contribution, return assumptions, and inflation. ₦500m+ is an aspiration label, not a forecast.")
+                    "The retirement calculator stays closed until you enter current age, retirement age, confirmed current investments, monthly contribution, return assumptions, and inflation.")
             ];
         }
 
-        return new[]
-        {
-            Run("Conservative", conservative.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value),
-            Run("Base", baseline.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value),
-            Run("Aggressive", aggressive.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value)
-        };
+        return
+        [
+            Run("Conservative", conservative.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value, currency),
+            Run("Base", baseline.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value, currency),
+            Run("Aggressive", aggressive.Value, currentAge.Value, retirementAge.Value, currentInvestmentsMinor.Value, monthlyContributionMinor.Value, inflation.Value, currency)
+        ];
     }
 
     private static Scenario Run(
-        string name, decimal annualReturn, int age, int retireAge, long current, long monthly, decimal inflation)
+        string name, decimal annualReturn, int age, int retireAge, long current, long monthly, decimal inflation, CurrencyCode currency)
     {
         var years = Math.Max(0, retireAge - age);
         var months = years * 12;
@@ -549,6 +602,6 @@ public static class RetirementCalculator
         var real = inflation == 0 ? fv : fv / Math.Pow(1 + (double)inflation, years);
         var minor = (long)Math.Round(real * 100);
         return new Scenario(name, annualReturn, minor,
-            $"ASSUMPTION, not a prediction. {name} uses {annualReturn:P1} nominal return and {inflation:P1} inflation over {years} years. Real purchasing-power estimate {Money.FromMajor(minor / 100m, Currency.Ngn)}.");
+            $"ASSUMPTION, not a prediction. {name} uses {annualReturn:P1} nominal return and {inflation:P1} inflation over {years} years. Real purchasing-power estimate {Money.FromMajor(minor / 100m, currency)}.");
     }
 }
